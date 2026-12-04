@@ -62,6 +62,10 @@ final class Engine implements IntercomServer.Listener {
     volatile RelayClient relay;
     /** How many kiosks the relay brings, as the list counts them. */
     volatile int relayKiosks;
+    /** Whether the app's window is on screen; kiosks behind the relay are checked only then. */
+    private volatile boolean visible;
+    /** The gateway's kiosk list as last checked; a new one checks its kiosks again. */
+    private String relayListChecked = "";
     private final Context context;
     private PowerManager.WakeLock incomingWake;
     final Messages msg;
@@ -171,11 +175,13 @@ final class Engine implements IntercomServer.Listener {
             discovery = new Discovery(context, this);
             discovery.start();
             startRelay();
-            timer.scheduleWithFixedDelay(this::refresh, 1, 20, TimeUnit.SECONDS);
+            timer.scheduleWithFixedDelay(
+                    () -> tick(!Discovery.localIp().isEmpty()), 1, 20, TimeUnit.SECONDS);
             timer.scheduleWithFixedDelay(
                     () -> {
+                        // mDNS finds nothing on mobile data alone.
                         Discovery d = discovery;
-                        if (d != null) d.again();
+                        if (d != null && !Discovery.localIp().isEmpty()) d.again();
                     },
                     60,
                     60,
@@ -295,6 +301,43 @@ final class Engine implements IntercomServer.Listener {
         for (Peer p : peers.values()) io.execute(() -> probe(p));
     }
 
+    /**
+     * The regular check, every 20 seconds, kept cheap for the battery away from home. Kiosks
+     * behind the relay are checked only while the app is on screen: each check goes through the
+     * tunnel over mobile data, and the gateway tells of new and gone kiosks by itself. Without a
+     * local network (mobile data alone) the kiosks reached directly are not tried at all, only
+     * shown as unreachable, which also lets the relay take over at once.
+     *
+     * @param local whether the phone is on a local network: Wi-Fi, Ethernet or a VPN
+     */
+    void tick(boolean local) {
+        if (!running) return;
+        boolean gone = false;
+        for (Peer p : peers.values()) {
+            if (p.viaRelay) {
+                if (visible) io.execute(() -> probe(p));
+            } else if (local) {
+                io.execute(() -> probe(p));
+            } else if (p.ready || p.status != Peer.Status.UNREACHABLE) {
+                // Not under the peer's lock: a check still running holds it, and this runs on
+                // the timer that also ends calls.
+                p.ready = false;
+                p.status = Peer.Status.UNREACHABLE;
+                gone = true;
+            }
+        }
+        if (gone) {
+            updateRelayMode();
+            changed();
+        }
+    }
+
+    /** The app's window came on screen or went away; on screen, every kiosk is checked now. */
+    void setVisible(boolean on) {
+        visible = on;
+        if (on) refresh();
+    }
+
     void probe(Peer p) {
         if (p == null || !running) return;
         synchronized (p) {
@@ -369,8 +412,10 @@ final class Engine implements IntercomServer.Listener {
     private void syncRelayPeers() {
         RelayClient r = relay;
         java.util.Set<String> keep = new java.util.HashSet<>();
+        String list = "";
         if (r != null && r.state() == RelayClient.State.CONNECTED) {
             JSONArray kiosks = r.kiosks();
+            list = kiosks.toString();
             for (int i = 0; i < kiosks.length(); i++) {
                 JSONObject k = kiosks.optJSONObject(i);
                 if (k == null || k.optString("address").isEmpty()) continue;
@@ -391,6 +436,12 @@ final class Engine implements IntercomServer.Listener {
         }
         peers.values().removeIf(p -> p.viaRelay && !keep.contains(p.addressKey()));
         relayKiosks = keep.size();
+        // A new tunnel or a changed list: its kiosks are checked once, in place of the regular
+        // check that skips them while the app is not on screen.
+        if (!list.equals(relayListChecked)) {
+            relayListChecked = list;
+            for (Peer p : peers.values()) if (p.viaRelay) io.execute(() -> probe(p));
+        }
     }
 
     /** Where to reach a kiosk whose call came through the tunnel, from 127.0.0.1. */

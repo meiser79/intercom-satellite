@@ -95,4 +95,17 @@ public class ConfigTest {
         assertFalse(config.blocks("kitchen"));
         assertFalse(config.advertisedDnd());
     }
+
+    @Test
+    public void nextAvailabilityChangeIsTheSnoozeEnd() {
+        java.util.concurrent.atomic.AtomicLong now = new java.util.concurrent.atomic.AtomicLong(1000);
+        Config config = new Config(TestPreferences.create(), now::get);
+        assertEquals(0, config.nextAvailabilityChange());
+        config.snoozeUntil(5000);
+        assertEquals(5000, config.nextAvailabilityChange());
+        now.set(6000);
+        assertEquals("an ended snooze changes nothing more", 0, config.nextAvailabilityChange());
+        config.prefs.edit().putBoolean("quietEnabled", true).apply();
+        assertTrue(config.nextAvailabilityChange() > 6000);
+    }
 }

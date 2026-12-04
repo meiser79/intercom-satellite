@@ -33,4 +33,16 @@ public class QuietHoursTest {
         assertFalse(QuietHours.active(false, 127, 1320, 420, now));
         assertFalse(QuietHours.active(true, 0, 1320, 420, now));
     }
+
+    @Test
+    public void nextChangeIsTheNextStartEndOrMidnight() {
+        LocalDateTime evening = LocalDateTime.of(2026, 9, 28, 21, 30);
+        assertEquals(LocalDateTime.of(2026, 9, 28, 22, 0), QuietHours.nextChange(1320, 420, evening));
+        LocalDateTime night = LocalDateTime.of(2026, 9, 28, 22, 0);
+        assertEquals(LocalDateTime.of(2026, 9, 29, 0, 0), QuietHours.nextChange(1320, 420, night));
+        LocalDateTime early = LocalDateTime.of(2026, 9, 29, 3, 0);
+        assertEquals(LocalDateTime.of(2026, 9, 29, 7, 0), QuietHours.nextChange(1320, 420, early));
+        LocalDateTime morning = LocalDateTime.of(2026, 9, 29, 7, 0);
+        assertEquals(LocalDateTime.of(2026, 9, 29, 22, 0), QuietHours.nextChange(1320, 420, morning));
+    }
 }

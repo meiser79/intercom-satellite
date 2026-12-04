@@ -253,6 +253,8 @@ public final class MainActivity extends AppCompatActivity
         invalidate();
         resumed = true;
         handler.post(ticker);
+        Engine e = engine();
+        if (e != null) e.setVisible(true);
     }
 
     @Override
@@ -260,6 +262,7 @@ public final class MainActivity extends AppCompatActivity
         resumed = false;
         handler.removeCallbacks(ticker);
         Engine e = engine();
+        if (e != null) e.setVisible(false);
         if (e != null && !e.handsFree) e.talk(false);
         super.onPause();
     }

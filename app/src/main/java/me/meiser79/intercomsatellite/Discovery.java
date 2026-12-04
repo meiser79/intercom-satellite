@@ -2,7 +2,6 @@ package me.meiser79.intercomsatellite;
 
 import android.content.Context;
 import android.net.nsd.*;
-import android.net.wifi.WifiManager;
 
 import java.net.*;
 import java.nio.charset.StandardCharsets;
@@ -11,7 +10,6 @@ import java.util.*;
 final class Discovery {
     private final NsdManager nsd;
     private final Engine engine;
-    private WifiManager.MulticastLock multicast;
     private NsdManager.RegistrationListener registration;
     private NsdManager.DiscoveryListener discovery, gateway;
     private final Queue<NsdServiceInfo> queue = new ArrayDeque<>();
@@ -22,16 +20,10 @@ final class Discovery {
     Discovery(Context c, Engine e) {
         engine = e;
         nsd = (NsdManager) c.getSystemService(Context.NSD_SERVICE);
-        WifiManager wifi =
-                (WifiManager) c.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
-        if (wifi != null) multicast = wifi.createMulticastLock("IntercomSatellite-discovery");
     }
 
     void start() {
-        if (multicast != null) {
-            multicast.setReferenceCounted(false);
-            multicast.acquire();
-        }
+        // No multicast lock: NsdManager answers the kiosks' queries while the phone sleeps.
         NsdServiceInfo info = new NsdServiceInfo();
         info.setServiceType("_kiosk-satellite._tcp.");
         info.setServiceName("ks-" + engine.config.id());
@@ -176,7 +168,6 @@ final class Discovery {
             if (registration != null) nsd.unregisterService(registration);
         } catch (Exception ignored) {
         }
-        if (multicast != null && multicast.isHeld()) multicast.release();
     }
 
     /**

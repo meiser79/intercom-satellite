@@ -17,4 +17,19 @@ final class QuietHours {
         int yesterday = (today + 6) % 7;
         return minute < end && (days & (1 << yesterday)) != 0;
     }
+
+    /**
+     * The next moment after now at which active() can change: the start, the end, or midnight,
+     * when the day of the week changes.
+     */
+    static LocalDateTime nextChange(int start, int end, LocalDateTime now) {
+        LocalDateTime next = null;
+        for (int minute : new int[] {start, end, 0}) {
+            if (minute < 0 || minute > 1439) continue;
+            LocalDateTime at = now.toLocalDate().atTime(minute / 60, minute % 60);
+            if (!at.isAfter(now)) at = at.plusDays(1);
+            if (next == null || at.isBefore(next)) next = at;
+        }
+        return next;
+    }
 }
