@@ -397,12 +397,15 @@ public final class MainActivity extends AppCompatActivity
                 .append(config.androidDnd())
                 .append(config.quiet())
                 .append(IntercomService.lastError);
+        RelayClient relay = e.relay;
+        if (relay != null) f.append(relay.state()).append(relay.port());
         for (Peer p : Peers.sorted(e, config)) {
             f.append(p.name)
                     .append(p.status)
                     .append(p.ready)
                     .append(p.video)
                     .append(p.host)
+                    .append(p.viaRelay)
                     .append(p.candidatePin)
                     .append(config.alias(p.id))
                     .append(config.favorite(p.id));
@@ -546,7 +549,15 @@ public final class MainActivity extends AppCompatActivity
         }
     }
 
+    /**
+     * Where the kiosks reach the phone: through the relay while its tunnel is up (it pauses at
+     * home, so that is away, also on someone else's Wi-Fi), else the phone's LAN address.
+     */
     private String localAddress() {
+        Engine e = engine();
+        RelayClient r = e == null ? null : e.relay;
+        if (r != null && r.state() == RelayClient.State.CONNECTED)
+            return getString(R.string.via_relay);
         String ip = Discovery.localIp();
         return ip.isEmpty() ? getString(R.string.no_local_network) : ip;
     }

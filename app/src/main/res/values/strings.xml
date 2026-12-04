@@ -138,6 +138,43 @@
     <string name="error_key">Please paste the intercom key</string>
     <string name="setting_tls">TLS encryption</string>
     <string name="setting_tls_hint">Must match “Encrypt communications” on the kiosk.</string>
+    <string name="section_remote">REMOTE ACCESS</string>
+    <string name="setting_relay">Calls away from home</string>
+    <string name="setting_relay_hint">Through the “Kiosk Satellite Intercom Gateway” app in Home Assistant. Create the token in Home Assistant under Profile → Security → Long-lived access tokens.</string>
+    <string name="field_relay_url">Home Assistant address</string>
+    <string name="field_relay_url_helper">The address Home Assistant is reached at from outside, e.g. https://ha.example.org</string>
+    <string name="error_relay_url">Starts with https://</string>
+    <string name="field_relay_token">Long-lived access token</string>
+    <string name="error_relay_token">Please paste the token</string>
+    <string name="field_relay_slug">App slug</string>
+    <string name="field_relay_slug_helper">Picked up on the home Wi-Fi by itself; otherwise copy it from the gateway\'s settings page.</string>
+    <string name="error_relay_slug">Only lowercase letters, digits and _</string>
+    <string name="relay_off">Off.</string>
+    <string name="relay_waiting">Connects when the intercom is on.</string>
+    <string name="relay_paused">At home: the kiosks are reached directly.</string>
+    <string name="relay_connecting">Connecting…</string>
+    <plurals name="relay_connected">
+        <item quantity="one">Connected: %1$d kiosk, reachable at port %2$d.</item>
+        <item quantity="other">Connected: %1$d kiosks, reachable at port %2$d.</item>
+    </plurals>
+    <plurals name="relay_connected_no_port">
+        <item quantity="one">Connected: %1$d kiosk; kiosks cannot call this phone, the gateway has no port free.</item>
+        <item quantity="other">Connected: %1$d kiosks; kiosks cannot call this phone, the gateway has no port free.</item>
+    </plurals>
+    <string name="relay_err_token">Home Assistant rejected the token.</string>
+    <string name="relay_err_no_slug">The gateway app is not known yet. Connect to the home Wi-Fi once or enter its slug.</string>
+    <string name="relay_err_no_gateway">The gateway app was not found. Is it installed and started?</string>
+    <string name="relay_err_key">The gateway refused the phone: the intercom key differs.</string>
+    <string name="relay_err_refused">The gateway refused the phone.</string>
+    <string name="relay_err_ha_unreachable">Home Assistant cannot be reached. Check the address and the internet connection.</string>
+    <string name="relay_err_ha_tls">The secure connection to Home Assistant failed. Is the certificate valid?</string>
+    <string name="relay_err_ha_http">Home Assistant answered with HTTP %1$s. Check the address.</string>
+    <string name="relay_err_ha_silent">Home Assistant does not answer.</string>
+    <string name="relay_err_ha_closed">Home Assistant closed the connection.</string>
+    <string name="relay_err_ha_error">Home Assistant refused the request.</string>
+    <string name="relay_err_gateway_silent">The gateway does not answer. Is the gateway app started?</string>
+    <string name="relay_err_gateway_failed">The connection to the gateway failed. Is the gateway app up to date?</string>
+    <string name="relay_err_other">Not connected: %1$s.</string>
     <string name="receive_announcements">Receive announcements</string>
     <string name="setting_announcements_hint">When off, individual calls can still ring. Quiet hours and Do not disturb still apply.</string>
     <string name="setting_boot">Reachable after restart</string>
@@ -295,6 +332,7 @@
     <string name="err_interrupted_phone">Interrupted by another phone call</string>
     <string name="err_interrupted_call">Interrupted by another call</string>
     <string name="err_no_kiosk_connected">No kiosk connected</string>
+    <string name="via_relay">Via Home Assistant</string>
     <string name="no_local_network">No Wi-Fi, Ethernet or VPN</string>
     <!-- Video -->
     <string name="kiosk_video_call">Video</string>

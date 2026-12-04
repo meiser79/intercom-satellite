@@ -5,12 +5,15 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.Settings;
 import android.text.Editable;
 import android.text.TextWatcher;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.widget.ImageView;
+import android.widget.TextView;
 
 import androidx.activity.EdgeToEdge;
 import androidx.activity.result.ActivityResultLauncher;
@@ -45,7 +48,18 @@ public final class SettingsActivity extends AppCompatActivity {
 
     private final PermissionHelper permissions = new PermissionHelper(this);
     private Config config;
-    private TextInputLayout nameLayout, keyLayout;
+    private TextInputLayout nameLayout, keyLayout, relayUrlLayout, relayTokenLayout, relaySlugLayout;
+    private TextInputEditText fieldRelayUrl, fieldRelayToken, fieldRelaySlug;
+    private MaterialSwitch switchRelay;
+    private TextView textRelayStatus;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final Runnable relayTick =
+            new Runnable() {
+                public void run() {
+                    bindRelayStatus();
+                    handler.postDelayed(this, 1000);
+                }
+            };
     private static final String REPOSITORY = "github.com/meiser79/intercom-satellite";
 
     private TextInputEditText fieldName, fieldKey;
@@ -115,6 +129,14 @@ public final class SettingsActivity extends AppCompatActivity {
         rowVersion = findViewById(R.id.row_version);
         rowMaintainer = findViewById(R.id.row_maintainer);
         rowGithub = findViewById(R.id.row_github);
+        switchRelay = findViewById(R.id.switch_relay);
+        relayUrlLayout = findViewById(R.id.layout_relay_url);
+        relayTokenLayout = findViewById(R.id.layout_relay_token);
+        fieldRelayUrl = findViewById(R.id.field_relay_url);
+        fieldRelayToken = findViewById(R.id.field_relay_token);
+        relaySlugLayout = findViewById(R.id.layout_relay_slug);
+        fieldRelaySlug = findViewById(R.id.field_relay_slug);
+        textRelayStatus = findViewById(R.id.text_relay_status);
 
         if (savedInstanceState == null) {
             fieldName.setText(config.name());
@@ -126,6 +148,10 @@ public final class SettingsActivity extends AppCompatActivity {
             switchAndroidDnd.setChecked(config.followAndroidDnd());
             switchPushToTalk.setChecked(!config.handsFreeDefault());
             switchSpeakerDefault.setChecked(config.speakerDefault());
+            switchRelay.setChecked(config.relayEnabled());
+            fieldRelayUrl.setText(config.relayUrl());
+            fieldRelayToken.setText(config.relayToken());
+            fieldRelaySlug.setText(config.relaySlug());
         } else {
             identityChanged = savedInstanceState.getBoolean("identityChanged");
         }
@@ -147,6 +173,20 @@ public final class SettingsActivity extends AppCompatActivity {
                 };
         fieldName.addTextChangedListener(identity);
         fieldKey.addTextChangedListener(identity);
+        TextWatcher relay =
+                new TextWatcher() {
+                    public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+
+                    public void onTextChanged(CharSequence s, int start, int before, int count) {}
+
+                    public void afterTextChanged(Editable s) {
+                        saveRelay();
+                    }
+                };
+        fieldRelayUrl.addTextChangedListener(relay);
+        fieldRelayToken.addTextChangedListener(relay);
+        fieldRelaySlug.addTextChangedListener(relay);
+        switchRelay.setOnCheckedChangeListener((b, on) -> saveRelay());
         switchTls.setOnCheckedChangeListener((b, on) -> saveIdentity());
         switchBoot.setOnCheckedChangeListener((b, on) -> config.setAutoStart(on));
         switchAnnouncements.setOnCheckedChangeListener((b, on) -> config.setAcceptAnnouncements(on));
@@ -170,6 +210,7 @@ public final class SettingsActivity extends AppCompatActivity {
     @Override
     protected void onPause() {
         super.onPause();
+        handler.removeCallbacks(relayTick);
         if (!identityChanged || isChangingConfigurations()) return;
         identityChanged = false;
         if (IntercomService.instance != null && IntercomService.instance.engine != null)
@@ -184,6 +225,7 @@ public final class SettingsActivity extends AppCompatActivity {
     protected void onResume() {
         super.onResume();
         bindRows();
+        handler.post(relayTick);
     }
 
     private void bindRows() {
@@ -358,6 +400,88 @@ public final class SettingsActivity extends AppCompatActivity {
         } catch (Exception e) {
             Ui.toast(this, R.string.toast_settings_save_failed);
         }
+    }
+
+    /** Saves the relay's settings while they are valid; the intercom restarts with them. */
+    private void saveRelay() {
+        boolean on = switchRelay.isChecked();
+        String url = String.valueOf(fieldRelayUrl.getText()).trim();
+        String token = String.valueOf(fieldRelayToken.getText()).trim();
+        // Empty keeps what the gateway announced meanwhile.
+        String slug = String.valueOf(fieldRelaySlug.getText()).trim();
+        if (slug.isEmpty()) slug = config.relaySlug();
+        boolean slugOk = slug.isEmpty() || slug.matches("[a-z0-9_]+");
+        relaySlugLayout.setError(slugOk ? null : getString(R.string.error_relay_slug));
+        boolean urlOk = url.isEmpty() ? !on : RelayClient.validUrl(url);
+        boolean tokenOk = !on || !token.isEmpty();
+        relayUrlLayout.setError(urlOk ? null : getString(R.string.error_relay_url));
+        relayTokenLayout.setError(tokenOk ? null : getString(R.string.error_relay_token));
+        if (!urlOk || !tokenOk || !slugOk) return;
+        if (on == config.relayEnabled()
+                && url.equals(config.relayUrl())
+                && token.equals(config.relayToken())
+                && slug.equals(config.relaySlug())) return;
+        try {
+            config.saveRelay(on, url, token, slug);
+            identityChanged = true;
+        } catch (Exception e) {
+            Ui.toast(this, R.string.toast_settings_save_failed);
+        }
+        bindRelayStatus();
+    }
+
+    /** The slug as saved when the field last showed it. */
+    private String shownSlug;
+
+    private void bindRelayStatus() {
+        // The gateway may announce its slug while the settings are open; show it unless the
+        // user is typing in the field.
+        String slug = config.relaySlug();
+        if (!slug.equals(shownSlug)) {
+            if (shownSlug != null && !fieldRelaySlug.hasFocus()) fieldRelaySlug.setText(slug);
+            shownSlug = slug;
+        }
+        if (!config.relayEnabled()) {
+            textRelayStatus.setText(R.string.relay_off);
+            return;
+        }
+        IntercomService service = IntercomService.instance;
+        Engine engine = service == null ? null : service.engine;
+        RelayClient r = engine == null ? null : engine.relay;
+        if (r == null || identityChanged) {
+            textRelayStatus.setText(R.string.relay_waiting);
+            return;
+        }
+        if (r.state() == RelayClient.State.PAUSED) {
+            textRelayStatus.setText(R.string.relay_paused);
+            return;
+        }
+        if (r.state() == RelayClient.State.CONNECTED) {
+            int kiosks = engine.relayKiosks, port = r.port();
+            textRelayStatus.setText(
+                    port == 0
+                            ? getResources().getQuantityString(R.plurals.relay_connected_no_port, kiosks, kiosks)
+                            : getResources().getQuantityString(R.plurals.relay_connected, kiosks, kiosks, port));
+            return;
+        }
+        textRelayStatus.setText(
+                switch (r.problem()) {
+                    case NONE -> getString(R.string.relay_connecting);
+                    case TOKEN -> getString(R.string.relay_err_token);
+                    case NO_SLUG -> getString(R.string.relay_err_no_slug);
+                    case NO_GATEWAY -> getString(R.string.relay_err_no_gateway);
+                    case KEY -> getString(R.string.relay_err_key);
+                    case REFUSED -> getString(R.string.relay_err_refused);
+                    case HA_UNREACHABLE -> getString(R.string.relay_err_ha_unreachable);
+                    case HA_TLS -> getString(R.string.relay_err_ha_tls);
+                    case HA_HTTP -> getString(R.string.relay_err_ha_http, r.detail());
+                    case HA_SILENT -> getString(R.string.relay_err_ha_silent);
+                    case HA_CLOSED -> getString(R.string.relay_err_ha_closed);
+                    case HA_ERROR -> getString(R.string.relay_err_ha_error);
+                    case GATEWAY_SILENT -> getString(R.string.relay_err_gateway_silent);
+                    case GATEWAY_FAILED -> getString(R.string.relay_err_gateway_failed);
+                    case OTHER -> getString(R.string.relay_err_other, r.detail());
+                });
     }
 
     /** Settings the running intercom reads as it goes; the home screen and tiles show them. */
