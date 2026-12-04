@@ -138,6 +138,43 @@
     <string name="error_key">Bitte den Intercom-Schlüssel einfügen</string>
     <string name="setting_tls">TLS-Verschlüsselung</string>
     <string name="setting_tls_hint">Muss zu „Encrypt communications“ am Kiosk passen.</string>
+    <string name="section_remote">FERNZUGRIFF</string>
+    <string name="setting_relay">Anrufe von unterwegs</string>
+    <string name="setting_relay_hint">Über die App „Kiosk Satellite Intercom Gateway“ in Home Assistant. Den Token in Home Assistant unter Profil → Sicherheit → Langlebige Zugangs-Token erstellen.</string>
+    <string name="field_relay_url">Home-Assistant-Adresse</string>
+    <string name="field_relay_url_helper">Die Adresse, unter der Home Assistant von außen erreichbar ist, z. B. https://ha.example.org</string>
+    <string name="error_relay_url">Beginnt mit https:// oder http://</string>
+    <string name="field_relay_token">Langlebiger Zugangs-Token</string>
+    <string name="error_relay_token">Bitte den Token einfügen</string>
+    <string name="field_relay_slug">App-Slug</string>
+    <string name="field_relay_slug_helper">Wird im WLAN zu Hause automatisch übernommen; sonst aus der Einstellungsseite des Gateways kopieren.</string>
+    <string name="error_relay_slug">Nur Kleinbuchstaben, Ziffern und _</string>
+    <string name="relay_off">Aus.</string>
+    <string name="relay_waiting">Verbindet sich, sobald die Gegensprechanlage an ist.</string>
+    <string name="relay_paused">Zu Hause: Die Kiosks werden direkt erreicht.</string>
+    <string name="relay_connecting">Verbinde …</string>
+    <plurals name="relay_connected">
+        <item quantity="one">Verbunden: %1$d Kiosk, erreichbar über Port %2$d.</item>
+        <item quantity="other">Verbunden: %1$d Kiosks, erreichbar über Port %2$d.</item>
+    </plurals>
+    <plurals name="relay_connected_no_port">
+        <item quantity="one">Verbunden: %1$d Kiosk; Kiosks können dieses Handy nicht anrufen, das Gateway hat keinen Port frei.</item>
+        <item quantity="other">Verbunden: %1$d Kiosks; Kiosks können dieses Handy nicht anrufen, das Gateway hat keinen Port frei.</item>
+    </plurals>
+    <string name="relay_err_token">Home Assistant hat den Token abgelehnt.</string>
+    <string name="relay_err_no_slug">Die Gateway-App ist noch nicht bekannt. Einmal ins WLAN zu Hause gehen oder den Slug eintragen.</string>
+    <string name="relay_err_no_gateway">Die Gateway-App wurde nicht gefunden. Ist sie installiert und gestartet?</string>
+    <string name="relay_err_key">Das Gateway hat das Handy abgelehnt: Der Intercom-Schlüssel stimmt nicht überein.</string>
+    <string name="relay_err_refused">Das Gateway hat das Handy abgelehnt.</string>
+    <string name="relay_err_ha_unreachable">Home Assistant ist nicht erreichbar. Adresse und Internetverbindung prüfen.</string>
+    <string name="relay_err_ha_tls">Die sichere Verbindung zu Home Assistant ist fehlgeschlagen. Ist das Zertifikat gültig?</string>
+    <string name="relay_err_ha_http">Home Assistant hat mit HTTP %1$s geantwortet. Adresse prüfen.</string>
+    <string name="relay_err_ha_silent">Home Assistant antwortet nicht.</string>
+    <string name="relay_err_ha_closed">Home Assistant hat die Verbindung getrennt.</string>
+    <string name="relay_err_ha_error">Home Assistant hat die Anfrage abgelehnt.</string>
+    <string name="relay_err_gateway_silent">Das Gateway antwortet nicht. Ist die Gateway-App gestartet?</string>
+    <string name="relay_err_gateway_failed">Die Verbindung zum Gateway ist fehlgeschlagen. Ist die Gateway-App aktuell?</string>
+    <string name="relay_err_other">Nicht verbunden: %1$s.</string>
     <string name="receive_announcements">Durchsagen empfangen</string>
     <string name="setting_announcements_hint">Wenn ausgeschaltet, dürfen Einzelanrufe weiterhin klingeln. Ruhezeiten und Nicht stören gelten zusätzlich.</string>
     <string name="setting_boot">Nach Neustart erreichbar</string>
@@ -295,6 +332,7 @@
     <string name="err_interrupted_phone">Durch ein anderes Telefonat unterbrochen</string>
     <string name="err_interrupted_call">Durch einen anderen Anruf unterbrochen</string>
     <string name="err_no_kiosk_connected">Kein Kiosk verbunden</string>
+    <string name="via_relay">Über Home Assistant</string>
     <string name="no_local_network">Kein WLAN, Ethernet oder VPN</string>
     <!-- Video -->
     <string name="kiosk_video_call">Video</string>
