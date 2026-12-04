@@ -61,6 +61,11 @@ final class IntercomServer extends NanoWSD {
     private final boolean secure;
     private final boolean requireTls;
     private final Map<String, Long> identityTimes = new HashMap<>();
+    /**
+     * With the relay on, every kiosk's probe comes through the tunnel from 127.0.0.1, all at once
+     * when the gateway announces the phone; one per second would leave all but one checking.
+     */
+    volatile boolean relayed;
 
     IntercomServer(int port, Listener listener, boolean secure, boolean requireTls) {
         super(port);
@@ -91,6 +96,9 @@ final class IntercomServer extends NanoWSD {
     public Response serve(IHTTPSession s) {
         String path = s.getUri();
         if (path.equals("/api/intercom/identity") && s.getMethod() == Method.GET) {
+            // The relay hands every stream to 127.0.0.1.
+            if (relayed && "127.0.0.1".equals(s.getRemoteIpAddress()))
+                return json(200, listener.identity());
             synchronized (identityTimes) {
                 long now = System.currentTimeMillis();
                 identityTimes.entrySet().removeIf(e -> e.getValue() < now - 1000);

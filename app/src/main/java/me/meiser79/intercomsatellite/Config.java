@@ -63,7 +63,10 @@ final class Config {
         if (!marker.exists()) {
             SharedPreferences.Editor edit = prefs.edit();
             if (prefs.getBoolean("installed", false)) {
-                edit.putString("id", UUID.randomUUID().toString()).remove("secret").remove("shortcuts");
+                edit.putString("id", UUID.randomUUID().toString())
+                        .remove("secret")
+                        .remove("relayToken")
+                        .remove("shortcuts");
                 for (String key : prefs.getAll().keySet())
                     if (key.startsWith("widget:") || key.startsWith("announceWidget:"))
                         edit.remove(key);
@@ -300,8 +303,50 @@ final class Config {
     }
 
     String key() {
+        return decrypt("secret");
+    }
+
+    /** Whether calls go through the gateway's relay when away from home. */
+    boolean relayEnabled() {
+        return prefs.getBoolean("relayOn", false);
+    }
+
+    /** The relay is switched on and has what it needs to connect. */
+    boolean relayOn() {
+        return relayEnabled() && !relayUrl().isEmpty() && !relayToken().isEmpty();
+    }
+
+    /** Home Assistant's external address, e.g. https://ha.example.org. */
+    String relayUrl() {
+        return prefs.getString("relayUrl", "");
+    }
+
+    /** The long-lived access token for Home Assistant, stored encrypted like the key. */
+    String relayToken() {
+        return decrypt("relayToken");
+    }
+
+    /** The gateway app's slug in Home Assistant: announced by the gateway, or typed in. */
+    String relaySlug() {
+        return prefs.getString("relaySlug", "");
+    }
+
+    void setRelaySlug(String slug) {
+        prefs.edit().putString("relaySlug", slug).apply();
+    }
+
+    void saveRelay(boolean on, String url, String token, String slug) throws Exception {
+        prefs.edit()
+                .putBoolean("relayOn", on)
+                .putString("relaySlug", slug)
+                .putString("relayUrl", url)
+                .putString("relayToken", token.isEmpty() ? "" : encrypt(token))
+                .apply();
+    }
+
+    private String decrypt(String pref) {
         try {
-            String v = prefs.getString("secret", "");
+            String v = prefs.getString(pref, "");
             if (v.isEmpty()) return "";
             String[] a = v.split(":");
             Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
@@ -318,19 +363,20 @@ final class Config {
     }
 
     void save(String name, String key, boolean tls) throws Exception {
-        Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
-        c.init(Cipher.ENCRYPT_MODE, storageKey());
-        String secret =
-                Base64.encodeToString(c.getIV(), Base64.NO_WRAP)
-                        + ":"
-                        + Base64.encodeToString(
-                                c.doFinal(key.getBytes(StandardCharsets.UTF_8)),
-                                Base64.NO_WRAP);
         prefs.edit()
                 .putString("name", name)
-                .putString("secret", secret)
+                .putString("secret", encrypt(key))
                 .putBoolean("tls", tls)
                 .apply();
+    }
+
+    private String encrypt(String plain) throws Exception {
+        Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+        c.init(Cipher.ENCRYPT_MODE, storageKey());
+        return Base64.encodeToString(c.getIV(), Base64.NO_WRAP)
+                + ":"
+                + Base64.encodeToString(
+                        c.doFinal(plain.getBytes(StandardCharsets.UTF_8)), Base64.NO_WRAP);
     }
 
     // ---- UI-related settings (typed accessors instead of raw pref keys in the UI) ----

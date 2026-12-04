@@ -25,6 +25,8 @@ public final class Peer {
     public Status status = Status.CHECKING;
     public int adminPort = 2324, port = 2324, candidatePort = 2324;
     public boolean adminTls, tls, ready, manual;
+    /** Reached through the gateway's relay rather than directly on the network. */
+    public boolean viaRelay;
     /** Whether the kiosk takes video calls. */
     public boolean video;
     public long checked;

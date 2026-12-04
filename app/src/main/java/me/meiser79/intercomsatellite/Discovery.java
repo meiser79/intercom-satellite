@@ -13,7 +13,7 @@ final class Discovery {
     private final Engine engine;
     private WifiManager.MulticastLock multicast;
     private NsdManager.RegistrationListener registration;
-    private NsdManager.DiscoveryListener discovery;
+    private NsdManager.DiscoveryListener discovery, gateway;
     private final Queue<NsdServiceInfo> queue = new ArrayDeque<>();
     /** Services seen on the network, by name, resolved again now and then. */
     private final Map<String, NsdServiceInfo> known = new HashMap<>();
@@ -82,6 +82,24 @@ final class Discovery {
                     }
                 };
         nsd.discoverServices("_kiosk-satellite._tcp.", NsdManager.PROTOCOL_DNS_SD, discovery);
+        // The gateway app announces its slug; the relay needs it away from home.
+        gateway =
+                new NsdManager.DiscoveryListener() {
+                    public void onDiscoveryStarted(String s) {}
+
+                    public void onDiscoveryStopped(String s) {}
+
+                    public void onStartDiscoveryFailed(String s, int e) {}
+
+                    public void onStopDiscoveryFailed(String s, int e) {}
+
+                    public void onServiceLost(NsdServiceInfo i) {}
+
+                    public void onServiceFound(NsdServiceInfo i) {
+                        enqueue(i);
+                    }
+                };
+        nsd.discoverServices("_ks-intercom-gw._tcp.", NsdManager.PROTOCOL_DNS_SD, gateway);
     }
 
     /**
@@ -115,7 +133,9 @@ final class Discovery {
                     }
 
                     public void onServiceResolved(NsdServiceInfo i) {
-                        if (!stopped && i.getHost() != null) {
+                        if (!stopped && i.getServiceName().startsWith("ks-gw-")) {
+                            engine.gatewayFound(attr(i, "slug"));
+                        } else if (!stopped && i.getHost() != null) {
                             Peer p =
                                     new Peer(
                                             i.getHost().getHostAddress(),
@@ -146,6 +166,10 @@ final class Discovery {
         stopped = true;
         try {
             if (discovery != null) nsd.stopServiceDiscovery(discovery);
+        } catch (Exception ignored) {
+        }
+        try {
+            if (gateway != null) nsd.stopServiceDiscovery(gateway);
         } catch (Exception ignored) {
         }
         try {

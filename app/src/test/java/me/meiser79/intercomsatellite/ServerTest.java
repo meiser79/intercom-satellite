@@ -103,6 +103,18 @@ public class ServerTest {
                 .execute();
     }
 
+    /** Through the relay all kiosks probe from 127.0.0.1 at once; none is turned away. */
+    @Test
+    public void relayedProbesAreNotLimited() throws Exception {
+        server.relayed = true;
+        for (int i = 0; i < 3; i++)
+            try (Response r =
+                    client.newCall(new Request.Builder().url(url("/api/intercom/identity")).build())
+                            .execute()) {
+                assertEquals(200, r.code());
+            }
+    }
+
     @Test
     public void publicIdentityMatchesKioskContractAndLimitsProbes() throws Exception {
         try (Response r =

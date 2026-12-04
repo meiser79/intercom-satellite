@@ -58,6 +58,10 @@ final class Engine implements IntercomServer.Listener {
     private IntercomServer plain, encrypted;
     private ScheduledFuture<?> timeout;
     private Discovery discovery;
+    /** The tunnel through Home Assistant to the gateway, while it is switched on. */
+    volatile RelayClient relay;
+    /** How many kiosks the relay brings, as the list counts them. */
+    volatile int relayKiosks;
     private final Context context;
     private PowerManager.WakeLock incomingWake;
     final Messages msg;
@@ -166,6 +170,7 @@ final class Engine implements IntercomServer.Listener {
             }
             discovery = new Discovery(context, this);
             discovery.start();
+            startRelay();
             timer.scheduleWithFixedDelay(this::refresh, 1, 20, TimeUnit.SECONDS);
             timer.scheduleWithFixedDelay(
                     () -> {
@@ -220,10 +225,18 @@ final class Engine implements IntercomServer.Listener {
                 "video",
                 videoEnabled(),
                 "endpoint",
-                Wire.obj("port", port(), "tls", config.tls()));
+                Wire.obj("port", relayPort() > 0 ? relayPort() : port(), "tls", config.tls()));
     }
 
-    private JSONObject self() {
+    /** The port the gateway announces this phone at while the tunnel is up, else 0. */
+    int relayPort() {
+        RelayClient r = relay;
+        return r == null ? 0 : r.port();
+    }
+
+    /** This phone as a kiosk should reach it: through the relay, the gateway's port P. */
+    private JSONObject self(Peer target) {
+        int relayPort = target != null && target.viaRelay ? relayPort() : 0;
         return Wire.obj(
                 "id",
                 config.id(),
@@ -232,7 +245,7 @@ final class Engine implements IntercomServer.Listener {
                 "address",
                 Discovery.localIp(),
                 "port",
-                port(),
+                relayPort > 0 ? relayPort : port(),
                 "version",
                 appVersion,
                 "tls",
@@ -242,7 +255,8 @@ final class Engine implements IntercomServer.Listener {
     void found(Peer p) {
         if (config.id().equals(p.id)) return;
         p.seen = System.currentTimeMillis();
-        peers.compute(p.addressKey(), (k, old) -> old == null ? p : old);
+        // Found on the network: reached directly from now on, not through the relay.
+        peers.compute(p.addressKey(), (k, old) -> old == null || old.viaRelay ? p : old);
         io.execute(() -> probe(peers.get(p.addressKey())));
     }
 
@@ -325,13 +339,75 @@ final class Engine implements IntercomServer.Listener {
             } catch (Exception e) {
                 p.status = Peer.Status.UNREACHABLE;
                 // mDNS brings it back once it announces itself again.
-                if (!p.manual && System.currentTimeMillis() - p.seen > STALE_MS)
+                if (!p.manual && !p.viaRelay && System.currentTimeMillis() - p.seen > STALE_MS)
                     peers.remove(p.addressKey(), p);
             } finally {
                 p.ready = ready;
             }
         }
+        updateRelayMode();
         changed();
+    }
+
+    /**
+     * At home, with a kiosk answering directly, the tunnel pauses: the gateway then says goodbye
+     * for this phone and the phone's own announcement stands alone. Away, it comes back.
+     */
+    private void updateRelayMode() {
+        RelayClient r = relay;
+        if (r == null) return;
+        boolean home = false;
+        for (Peer p : peers.values())
+            if (!p.viaRelay && p.ready) {
+                home = true;
+                break;
+            }
+        r.setPaused(home);
+    }
+
+    /** Puts the gateway's kiosks into the list while the tunnel is up, and takes them out after. */
+    private void syncRelayPeers() {
+        RelayClient r = relay;
+        java.util.Set<String> keep = new java.util.HashSet<>();
+        if (r != null && r.state() == RelayClient.State.CONNECTED) {
+            JSONArray kiosks = r.kiosks();
+            for (int i = 0; i < kiosks.length(); i++) {
+                JSONObject k = kiosks.optJSONObject(i);
+                if (k == null || k.optString("address").isEmpty()) continue;
+                Peer p = new Peer(k.optString("address"), k.optInt("port", 2324), k.optBoolean("tls"));
+                p.id = k.optString("id");
+                p.name = k.optString("name");
+                p.viaRelay = true;
+                p.seen = System.currentTimeMillis();
+                String key = p.addressKey();
+                keep.add(key);
+                Peer old = peers.get(key);
+                // A kiosk that answers directly stays direct.
+                if (old != null && (old.viaRelay || old.ready)) continue;
+                if (old != null) p.manual = old.manual;
+                peers.put(key, p);
+                io.execute(() -> probe(p));
+            }
+        }
+        peers.values().removeIf(p -> p.viaRelay && !keep.contains(p.addressKey()));
+        relayKiosks = keep.size();
+    }
+
+    /** Where to reach a kiosk whose call came through the tunnel, from 127.0.0.1. */
+    private String relayAddress(JSONObject from) {
+        RelayClient r = relay;
+        JSONArray kiosks = r == null ? new JSONArray() : r.kiosks();
+        for (int i = 0; i < kiosks.length(); i++) {
+            JSONObject k = kiosks.optJSONObject(i);
+            if (k != null && !from.optString("id").isEmpty() && from.optString("id").equals(k.optString("id")))
+                return k.optString("address");
+        }
+        return from.optString("address");
+    }
+
+    /** Whether a connection came through the relay, which hands every stream to 127.0.0.1. */
+    private static boolean loopback(String host) {
+        return "127.0.0.1".equals(host);
     }
 
     private boolean checkPin(Peer p, boolean admin) throws Exception {
@@ -433,7 +509,7 @@ final class Engine implements IntercomServer.Listener {
         io.execute(
                 () -> {
                     try {
-                        JSONObject body = Wire.obj("call", id, "kind", "call", "from", self());
+                        JSONObject body = Wire.obj("call", id, "kind", "call", "from", self(target));
                         if (videoEnabled()) body.put("video", Wire.obj("camera", camera));
                         JSONObject r = post(target, "/api/intercom/call", body, id);
                         String status = r.optString("status");
@@ -528,7 +604,7 @@ final class Engine implements IntercomServer.Listener {
                                                     "kind",
                                                     "broadcast",
                                                     "from",
-                                                    self()),
+                                                    self(target)),
                                             id);
                             if (reply.optString("status").equals("listening")) {
                                 synchronized (Engine.this) {
@@ -723,7 +799,11 @@ final class Engine implements IntercomServer.Listener {
         if (from.optBoolean("tls") != config.tls()) return Wire.obj("code", 409, "status", "tls");
         if (config.blocks(from.optString("id"))) return Wire.obj("status", "dnd");
         if (active()) return Wire.obj("status", "busy");
-        Peer incoming = Peer.from(from, host);
+        boolean relayed = loopback(host) && relay != null;
+        Peer incoming = Peer.from(from, relayed ? relayAddress(from) : host);
+        incoming.viaRelay = relayed;
+        if (relayed && (incoming.host.isEmpty() || loopback(incoming.host)))
+            return Wire.obj("code", 400, "status", "invalid");
         if (incoming.port < 1 || incoming.port > 65535)
             return Wire.obj("code", 400, "status", "invalid");
         String kind = body.optString("kind", "call");
@@ -1358,8 +1438,65 @@ final class Engine implements IntercomServer.Listener {
         };
     }
 
+    /** Starts the relay with the current settings, in place of one that runs already. */
+    private synchronized void startRelay() throws Exception {
+        RelayClient old = relay;
+        relay = null;
+        if (old != null) old.stop();
+        // Connections from 127.0.0.1 are the relay's only while it runs; the servers' rate limit
+        // for them is off just as long.
+        boolean on = config.relayOn();
+        if (plain != null) plain.relayed = on;
+        if (encrypted != null) encrypted.relayed = on;
+        if (!on) return;
+        RelayClient[] self = {null};
+        RelayClient r =
+                new RelayClient(
+                        config.relayUrl(),
+                        config.relayToken(),
+                        config.id(),
+                        config.name(),
+                        appVersion,
+                        config.tls(),
+                        port(),
+                        () -> wire.token("relay", config.id()),
+                        config.relaySlug(),
+                        () -> {
+                            RelayClient c = self[0];
+                            tls.relay = c == null ? null : c.socketFactory();
+                            syncRelayPeers();
+                            changed();
+                        },
+                        m -> android.util.Log.i("IntercomRelay", m));
+        self[0] = r;
+        relay = r;
+        r.start();
+    }
+
+    /**
+     * The gateway announced itself on the home network with its app slug. A new one is
+     * saved, and a running relay reconnects with it.
+     */
+    synchronized void gatewayFound(String slug) {
+        if (slug.isEmpty() || slug.equals(config.relaySlug())) return;
+        config.setRelaySlug(slug);
+        android.util.Log.i("IntercomRelay", "relay: gateway app " + slug);
+        // Before the intercom has started its relay, start() picks the new slug up.
+        if (!running || relay == null) return;
+        try {
+            startRelay();
+        } catch (Exception e) {
+            android.util.Log.w("IntercomRelay", "relay: restart failed", e);
+        }
+        changed();
+    }
+
     void stop() {
         running = false;
+        RelayClient r = relay;
+        relay = null;
+        if (r != null) r.stop();
+        tls.relay = null;
         finish(msg.get(R.string.msg_intercom_off), true);
         if (discovery != null) discovery.stop();
         if (plain != null) plain.stop();
