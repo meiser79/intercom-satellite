@@ -22,6 +22,7 @@ public final class IntercomService extends Service {
     private MediaSession buttons;
     private Vibrator vibrator;
     private WifiManager.WifiLock wifiLock;
+    private RelayWatch relayWatch;
     private Ringtone ring;
     private String ringingId = "";
     private int missedShown;
@@ -114,6 +115,7 @@ public final class IntercomService extends Service {
         getSharedPreferences("intercom", MODE_PRIVATE)
                 .registerOnSharedPreferenceChangeListener(settingsChanges);
         main.post(availabilityTick);
+        relayWatch = new RelayWatch(this);
     }
 
     public int onStartCommand(Intent intent, int flags, int startId) {
@@ -202,6 +204,7 @@ public final class IntercomService extends Service {
         Engine e = engine;
         if (e == null) return;
         NotificationManager nm = getSystemService(NotificationManager.class);
+        relayWatch.sync(e);
         stayAwake(e.active());
         phone.sync(e);
         boolean ringing = e.state.equals("ringing") && !e.phoneManaged;
@@ -528,6 +531,7 @@ public final class IntercomService extends Service {
         getSharedPreferences("intercom", MODE_PRIVATE)
                 .unregisterOnSharedPreferenceChangeListener(settingsChanges);
         instance = null;
+        relayWatch.close();
         if (engine != null) {
             engine.stop();
             engine = null;
