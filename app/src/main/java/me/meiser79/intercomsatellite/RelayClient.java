@@ -1,0 +1,850 @@
+package me.meiser79.intercomsatellite;
+
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.Response;
+import okhttp3.WebSocket;
+import okhttp3.WebSocketListener;
+import okio.ByteString;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.DataInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.Proxy;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.util.Iterator;
+import java.util.Map;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
+
+/**
+ * The tunnel to the Kiosk Satellite Intercom Gateway through Home Assistant ingress, for calls
+ * outside the home network (docs/Relay.md in the gateway's repository).
+ *
+ * <p>It signs in to Home Assistant with a long-lived access token, asks for the gateway app's
+ * ingress path by its slug, takes an ingress session and opens the gateway's tunnel with it. Inside the tunnel
+ * every TCP connection is a stream: the gateway's streams (even ids) are kiosks calling this
+ * phone and go to the app's own server on 127.0.0.1; the app's (odd ids) come from a local SOCKS
+ * proxy that the HTTP clients use to reach kiosks.
+ */
+final class RelayClient {
+    static final byte OPEN = 1, DATA = 2, CLOSE = 3, OPENED = 4;
+    private static final int CHUNK = 32 * 1024, SEND_QUEUE_LIMIT = 1 << 20, MAX_STREAMS = 64;
+    private static final java.util.concurrent.ScheduledExecutorService LATER =
+            Executors.newSingleThreadScheduledExecutor(
+                    r -> {
+                        Thread t = new Thread(r, "relay-close");
+                        t.setDaemon(true);
+                        return t;
+                    });
+    private static final long VALIDATE_EVERY = 60_000, WAIT = 15_000;
+
+    enum State {
+        OFF,
+        /** At home: the kiosks are reached directly, the tunnel waits. */
+        PAUSED,
+        CONNECTING,
+        CONNECTED,
+        FAILED
+    }
+
+    enum Problem {
+        NONE,
+        /** Home Assistant refused the token. */
+        TOKEN,
+        /** The gateway app's slug is not known yet. */
+        NO_SLUG,
+        /** Home Assistant knows no gateway app by that slug. */
+        NO_GATEWAY,
+        /** The gateway refused the phone's intercom key. */
+        KEY,
+        /** The gateway refused the phone for another reason; the detail, in the log, says why. */
+        REFUSED,
+        /** Home Assistant's address does not resolve or does not take connections. */
+        HA_UNREACHABLE,
+        /** The secure connection to Home Assistant failed, e.g. an untrusted certificate. */
+        HA_TLS,
+        /** Home Assistant answered the WebSocket with an HTTP status; the detail is the code. */
+        HA_HTTP,
+        /** Home Assistant did not answer in time. */
+        HA_SILENT,
+        /** Home Assistant closed the connection. */
+        HA_CLOSED,
+        /** Home Assistant answered a request with an error. */
+        HA_ERROR,
+        /** The gateway did not answer the tunnel's hello in time. */
+        GATEWAY_SILENT,
+        /** The tunnel to the gateway failed before it was up. */
+        GATEWAY_FAILED,
+        /** Anything else; the detail says what. */
+        OTHER
+    }
+
+    /** The problem behind a network error. */
+    static Problem network(Throwable t, Problem otherwise) {
+        if (t instanceof java.net.UnknownHostException
+                || t instanceof java.net.ConnectException
+                || t instanceof java.net.NoRouteToHostException
+                || t instanceof java.net.SocketTimeoutException) return Problem.HA_UNREACHABLE;
+        if (t instanceof javax.net.ssl.SSLException) return Problem.HA_TLS;
+        return otherwise;
+    }
+
+    interface Listener {
+        void changed();
+    }
+
+    private final String base, haToken, id, name, version;
+    private final boolean tls;
+    private final int localPort;
+    private final Supplier<String> helloToken;
+    private final Listener listener;
+    private final String slug;
+    private final Consumer<String> log;
+    private final OkHttpClient http;
+    private final ExecutorService pool = Executors.newCachedThreadPool();
+
+    private volatile boolean running, paused;
+    private final Object wake = new Object();
+    private volatile State state = State.OFF;
+    private volatile Problem problem = Problem.NONE;
+    private volatile String detail = "";
+    private volatile Tunnel current;
+    private Thread loop;
+    private ServerSocket socks;
+    private HaSocket ha;
+
+    /**
+     * @param base Home Assistant's external URL, e.g. https://ha.example.org
+     * @param localPort the app's intercom server, where the kiosks' calls go
+     * @param helloToken a fresh intercom token for the call id "relay"
+     */
+    RelayClient(
+            String base,
+            String haToken,
+            String id,
+            String name,
+            String version,
+            boolean tls,
+            int localPort,
+            Supplier<String> helloToken,
+            String slug,
+            Listener listener,
+            Consumer<String> log) {
+        this.base = base.trim().replaceAll("/+$", "");
+        this.haToken = haToken.trim();
+        this.id = id;
+        this.name = name;
+        this.version = version;
+        this.tls = tls;
+        this.localPort = localPort;
+        this.helloToken = helloToken;
+        this.slug = slug == null ? "" : slug;
+        this.listener = listener;
+        this.log = log;
+        http =
+                new OkHttpClient.Builder()
+                        .connectTimeout(10, TimeUnit.SECONDS)
+                        .readTimeout(0, TimeUnit.SECONDS)
+                        .writeTimeout(10, TimeUnit.SECONDS)
+                        .pingInterval(30, TimeUnit.SECONDS)
+                        .followRedirects(false)
+                        .build();
+    }
+
+    /** Whether a URL can be Home Assistant's address. */
+    static boolean validUrl(String url) {
+        String u = url.trim().toLowerCase(java.util.Locale.ROOT);
+        return (u.startsWith("https://") || u.startsWith("http://")) && u.length() > 8;
+    }
+
+    synchronized void start() throws IOException {
+        if (running) return;
+        running = true;
+        socks = new ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"));
+        pool.execute(this::serveSocks);
+        loop = new Thread(this::run, "relay");
+        loop.start();
+    }
+
+    synchronized void stop() {
+        if (!running) return;
+        running = false;
+        if (loop != null) loop.interrupt();
+        closeSession("stopped");
+        try {
+            socks.close();
+        } catch (IOException ignored) {
+        }
+        pool.shutdownNow();
+        http.dispatcher().executorService().shutdown();
+        http.connectionPool().evictAll();
+        set(State.OFF, Problem.NONE, "");
+    }
+
+    /**
+     * Holds the tunnel while the kiosks are reached directly, so the gateway's announcement of
+     * this phone does not compete with the phone's own on the home network.
+     */
+    void setPaused(boolean p) {
+        if (paused == p) return;
+        paused = p;
+        log.accept(p ? "relay: paused, kiosks reached directly" : "relay: resumed");
+        if (p) closeSession("paused, kiosks reached directly");
+        synchronized (wake) {
+            wake.notifyAll();
+        }
+    }
+
+    State state() {
+        return state;
+    }
+
+    Problem problem() {
+        return problem;
+    }
+
+    String detail() {
+        return detail;
+    }
+
+    /** The port the gateway announces this phone at, 0 for none. */
+    int port() {
+        Tunnel t = current;
+        return t == null || state != State.CONNECTED ? 0 : t.port;
+    }
+
+    /** The kiosks the gateway knows, as its welcome lists them. */
+    JSONArray kiosks() {
+        Tunnel t = current;
+        return t == null || state != State.CONNECTED ? new JSONArray() : t.kiosks;
+    }
+
+    /** The local SOCKS proxy into the tunnel while it is up, else null. */
+    Proxy proxy() {
+        ServerSocket s = socks;
+        if (state != State.CONNECTED || s == null) return null;
+        return new Proxy(Proxy.Type.SOCKS, new InetSocketAddress("127.0.0.1", s.getLocalPort()));
+    }
+
+    private void set(State s, Problem p, String d) {
+        boolean change = s != state || p != problem || !d.equals(detail);
+        state = s;
+        problem = p;
+        detail = d;
+        if (change) listener.changed();
+    }
+
+    // ---------------------------------------------------------------- session
+
+    private void run() {
+        long backoff = 5_000;
+        while (running) {
+            try {
+                synchronized (wake) {
+                    while (paused && running) {
+                        set(State.PAUSED, Problem.NONE, "");
+                        backoff = 5_000;
+                        wake.wait();
+                    }
+                }
+            } catch (InterruptedException e) {
+                break;
+            }
+            if (!running) break;
+            set(State.CONNECTING, problem, detail);
+            boolean wasUp = false;
+            try {
+                wasUp = session();
+            } catch (Failure f) {
+                log.accept("relay: " + f.problem + " " + f.getMessage());
+                if (!paused) set(State.FAILED, f.problem, f.getMessage());
+            } catch (InterruptedException e) {
+                break;
+            } catch (Exception e) {
+                String m = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+                log.accept("relay: " + m);
+                if (!paused) set(State.FAILED, network(e, Problem.OTHER), m);
+            }
+            closeSession("reconnecting");
+            if (!running) break;
+            if (paused) continue;
+            if (wasUp) {
+                backoff = 5_000;
+                set(State.CONNECTING, Problem.NONE, "");
+            }
+            try {
+                synchronized (wake) {
+                    if (!paused) wake.wait(wasUp ? 1_000 : backoff);
+                }
+            } catch (InterruptedException e) {
+                break;
+            }
+            if (!wasUp) backoff = Math.min(backoff * 2, 300_000);
+        }
+    }
+
+    /** One session; returns once it ends, true when the tunnel was up. */
+    private boolean session() throws Exception {
+        HaSocket h = new HaSocket(ws(base) + "/api/websocket");
+        synchronized (this) {
+            if (!running) {
+                h.close();
+                return false;
+            }
+            ha = h;
+        }
+        JSONObject m = h.next();
+        if (!"auth_required".equals(m.optString("type")))
+            throw new Failure(Problem.HA_ERROR, "Home Assistant did not ask for a token");
+        h.send(Wire.obj("type", "auth", "access_token", haToken));
+        m = h.next();
+        if ("auth_invalid".equals(m.optString("type")))
+            throw new Failure(Problem.TOKEN, m.optString("message"));
+        if (!"auth_ok".equals(m.optString("type")))
+            throw new Failure(Problem.HA_ERROR, "Home Assistant: " + m.optString("type"));
+
+        // The gateway announces its slug on the home network; without it there is nothing to ask.
+        if (slug.isEmpty()) throw new Failure(Problem.NO_SLUG, "");
+        JSONObject info;
+        try {
+            info = h.call(Wire.obj("type", "supervisor/ingress/info", "slug", slug));
+        } catch (Failure f) {
+            if (f.problem != Problem.HA_ERROR) throw f;
+            throw new Failure(Problem.NO_GATEWAY, f.getMessage());
+        }
+        String path = info.optString("ingress_url").replaceAll("/+$", "");
+        if (path.isEmpty()) throw new Failure(Problem.HA_ERROR, "no ingress path for " + slug);
+        String session =
+                h.call(Wire.obj("type", "supervisor/ingress/session", "slug", slug))
+                        .optString("session");
+        if (session.isEmpty()) throw new Failure(Problem.HA_ERROR, "no ingress session");
+
+        if (paused) return false;
+        Tunnel t = new Tunnel();
+        current = t;
+        t.ws =
+                http.newWebSocket(
+                        new Request.Builder()
+                                .url(ws(base) + path + "/relay/tunnel")
+                                .header("Cookie", "ingress_session=" + session)
+                                .build(),
+                        t);
+        if (!t.welcome.await(WAIT, TimeUnit.MILLISECONDS)) {
+            if (t.refused != null) throw new Failure(t.problem, t.refused);
+            throw new Failure(Problem.GATEWAY_SILENT, "no answer from the gateway");
+        }
+        if (t.refused != null) throw new Failure(t.problem, t.refused);
+        log.accept("relay: connected through " + slug + ", port " + t.port);
+        set(State.CONNECTED, Problem.NONE, "");
+        while (running && !paused) {
+            if (t.closed.await(VALIDATE_EVERY, TimeUnit.MILLISECONDS)) break;
+            h.call(Wire.obj("type", "supervisor/ingress/validate_session", "session", session));
+        }
+        log.accept("relay: tunnel closed");
+        return true;
+    }
+
+
+    /** Closes the tunnel with a reason the gateway logs; a gateway that does not answer is cut. */
+    private synchronized void closeSession(String why) {
+        Tunnel t = current;
+        current = null;
+        if (t != null) {
+            WebSocket ws = t.ws;
+            if (ws != null) {
+                ws.close(1000, why);
+                LATER.schedule(ws::cancel, 2, TimeUnit.SECONDS);
+            }
+            t.closeAll();
+        }
+        if (ha != null) ha.close();
+        ha = null;
+    }
+
+    private static String ws(String url) {
+        return url.replaceFirst("^(?i)http", "ws");
+    }
+
+    private static final class Failure extends Exception {
+        final Problem problem;
+
+        Failure(Problem problem, String message) {
+            super(message);
+            this.problem = problem;
+        }
+    }
+
+    /** Home Assistant's WebSocket API, used from the relay's thread only. */
+    private final class HaSocket extends WebSocketListener {
+        private final BlockingQueue<String> in = new LinkedBlockingQueue<>();
+        private final WebSocket ws;
+        private int next;
+        private static final String CLOSED = "";
+
+        HaSocket(String url) {
+            ws = http.newWebSocket(new Request.Builder().url(url).build(), this);
+        }
+
+        JSONObject next() throws Exception {
+            String m = in.poll(WAIT, TimeUnit.MILLISECONDS);
+            if (m == null) throw new Failure(Problem.HA_SILENT, "no answer from Home Assistant");
+            if (m.equals(CLOSED)) {
+                in.offer(CLOSED);
+                throw new Failure(closeProblem, closeReason);
+            }
+            return new JSONObject(m);
+        }
+
+        void send(JSONObject m) throws Failure {
+            if (!ws.send(m.toString()))
+                throw new Failure(Problem.HA_CLOSED, "Home Assistant closed the connection");
+        }
+
+        /** Sends a command and returns its result; an error result is thrown. */
+        JSONObject call(JSONObject m) throws Exception {
+            Object r = result(m);
+            return r instanceof JSONObject ? (JSONObject) r : new JSONObject();
+        }
+
+
+        private Object result(JSONObject m) throws Exception {
+            int n = ++next;
+            m.put("id", n);
+            send(m);
+            long until = System.currentTimeMillis() + WAIT;
+            while (System.currentTimeMillis() < until) {
+                JSONObject r = next();
+                if (r.optInt("id") != n) continue;
+                if (r.optBoolean("success")) return r.opt("result");
+                JSONObject e = r.optJSONObject("error");
+                String code = e == null ? "" : e.optString("code");
+                String why = e == null ? "" : e.optString("message");
+                throw new Failure(Problem.HA_ERROR, m.optString("type") + ": " + code + " " + why);
+            }
+            throw new Failure(Problem.HA_SILENT, "no answer from Home Assistant");
+        }
+
+        void close() {
+            ws.cancel();
+        }
+
+        private volatile String closeReason = "Home Assistant closed the connection";
+        private volatile Problem closeProblem = Problem.HA_CLOSED;
+
+        @Override
+        public void onMessage(WebSocket w, String text) {
+            in.offer(text);
+        }
+
+        @Override
+        public void onClosed(WebSocket w, int code, String reason) {
+            in.offer(CLOSED);
+        }
+
+        @Override
+        public void onFailure(WebSocket w, Throwable t, Response r) {
+            if (r != null) {
+                closeProblem = Problem.HA_HTTP;
+                closeReason = String.valueOf(r.code());
+            } else {
+                closeProblem = network(t, Problem.HA_CLOSED);
+                closeReason = t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage();
+            }
+            in.offer(CLOSED);
+        }
+    }
+
+    // ---------------------------------------------------------------- tunnel
+
+    private final class Tunnel extends WebSocketListener {
+        WebSocket ws;
+        final CountDownLatch welcome = new CountDownLatch(1), closed = new CountDownLatch(1);
+        volatile String refused;
+        volatile Problem problem = Problem.REFUSED;
+        volatile int port;
+        volatile JSONArray kiosks = new JSONArray();
+        final Map<Integer, Stream> streams = new ConcurrentHashMap<>();
+        private int lastId = -1;
+
+        @Override
+        public void onOpen(WebSocket w, Response r) {
+            w.send(
+                    Wire.obj(
+                                    "type", "hello",
+                                    "id", id,
+                                    "name", name,
+                                    "version", version,
+                                    "tls", tls,
+                                    "token", helloToken.get())
+                            .toString());
+        }
+
+        @Override
+        public void onMessage(WebSocket w, String text) {
+            try {
+                JSONObject m = new JSONObject(text);
+                switch (m.optString("type")) {
+                    case "welcome":
+                        port = m.optInt("port");
+                        kiosks = m.optJSONArray("kiosks") == null ? new JSONArray() : m.getJSONArray("kiosks");
+                        welcome.countDown();
+                        break;
+                    case "kiosks":
+                        kiosks = m.optJSONArray("kiosks") == null ? new JSONArray() : m.getJSONArray("kiosks");
+                        listener.changed();
+                        break;
+                    case "error":
+                        refused = m.optString("message");
+                        problem = "wrong intercom key".equals(refused) ? Problem.KEY : Problem.REFUSED;
+                        welcome.countDown();
+                        break;
+                    default:
+                }
+            } catch (Exception ignored) {
+            }
+        }
+
+        @Override
+        public void onMessage(WebSocket w, ByteString bytes) {
+            if (bytes.size() < 5) {
+                w.close(1002, "short frame");
+                return;
+            }
+            byte type = bytes.getByte(0);
+            int sid =
+                    ((bytes.getByte(1) & 255) << 24)
+                            | ((bytes.getByte(2) & 255) << 16)
+                            | ((bytes.getByte(3) & 255) << 8)
+                            | (bytes.getByte(4) & 255);
+            byte[] payload = bytes.substring(5).toByteArray();
+            Stream s = streams.get(sid);
+            switch (type) {
+                case OPEN:
+                    incoming(sid);
+                    break;
+                case OPENED:
+                    if (s != null) s.opened.complete(true);
+                    break;
+                case DATA:
+                    if (s != null) s.deliver(payload);
+                    break;
+                case CLOSE:
+                    if (s != null) s.remoteClose();
+                    break;
+                default:
+            }
+        }
+
+        @Override
+        public void onClosed(WebSocket w, int code, String reason) {
+            end(null);
+        }
+
+        @Override
+        public void onFailure(WebSocket w, Throwable t, Response r) {
+            String why = r != null ? "gateway: HTTP " + r.code() : t.getMessage();
+            end(why == null ? "tunnel failed" : why);
+        }
+
+        private void end(String why) {
+            if (refused == null && welcome.getCount() > 0 && why != null) {
+                refused = why;
+                problem = Problem.GATEWAY_FAILED;
+            }
+            welcome.countDown();
+            closed.countDown();
+            closeAll();
+        }
+
+        void closeAll() {
+            for (Stream s : streams.values()) s.drop(false);
+        }
+
+        /** A kiosk connects to this phone: the stream goes to the app's own server. */
+        private void incoming(int sid) {
+            if (sid % 2 != 0 || streams.containsKey(sid) || streams.size() >= MAX_STREAMS) {
+                sendQuiet(CLOSE, sid, new byte[0]);
+                return;
+            }
+            Stream s = new Stream(this, sid);
+            streams.put(sid, s);
+            try {
+                pool.execute(
+                        () -> {
+                            Socket c = new Socket();
+                            try {
+                                c.connect(new InetSocketAddress("127.0.0.1", localPort), 3000);
+                                send(OPENED, sid, new byte[0], 0, 0);
+                            } catch (Exception e) {
+                                try {
+                                    c.close();
+                                } catch (IOException ignored) {
+                                }
+                                s.drop(true);
+                                return;
+                            }
+                            s.pump(c);
+                        });
+            } catch (Exception e) {
+                s.drop(true);
+            }
+        }
+
+        /** Opens a stream to a kiosk for the SOCKS proxy; null when the gateway refuses it. */
+        Stream outgoing(String target) throws Exception {
+            int sid;
+            synchronized (this) {
+                if (streams.size() >= MAX_STREAMS) return null;
+                do {
+                    lastId = lastId >= Integer.MAX_VALUE - 2 ? 1 : lastId + 2;
+                } while (streams.containsKey(lastId));
+                sid = lastId;
+            }
+            Stream s = new Stream(this, sid);
+            streams.put(sid, s);
+            send(OPEN, sid, target.getBytes(StandardCharsets.UTF_8), 0, target.length());
+            Boolean ok;
+            try {
+                ok = s.opened.get(10, TimeUnit.SECONDS);
+            } catch (Exception e) {
+                ok = false;
+            }
+            if (!ok) {
+                s.drop(true);
+                return null;
+            }
+            return s;
+        }
+
+        void send(byte type, int sid, byte[] b, int off, int len) throws IOException {
+            try {
+                while (ws.queueSize() > SEND_QUEUE_LIMIT) {
+                    if (closed.getCount() == 0) throw new IOException("tunnel closed");
+                    Thread.sleep(5);
+                }
+            } catch (InterruptedException e) {
+                throw new IOException("interrupted");
+            }
+            ByteBuffer frame = ByteBuffer.allocate(5 + len).put(type).putInt(sid).put(b, off, len);
+            if (!ws.send(ByteString.of(frame.array()))) throw new IOException("tunnel closed");
+        }
+
+        void sendQuiet(byte type, int sid, byte[] b) {
+            try {
+                send(type, sid, b, 0, b.length);
+            } catch (IOException ignored) {
+            }
+        }
+    }
+
+    /** One TCP connection carried in the tunnel. */
+    private final class Stream {
+        private final Tunnel tunnel;
+        private final int sid;
+        private final BlockingQueue<byte[]> in = new ArrayBlockingQueue<>(64);
+        private final AtomicBoolean done = new AtomicBoolean();
+        final CompletableFuture<Boolean> opened = new CompletableFuture<>();
+        private volatile Socket socket;
+        private volatile boolean peerClosed;
+        private final byte[] end = new byte[0];
+
+        Stream(Tunnel tunnel, int sid) {
+            this.tunnel = tunnel;
+            this.sid = sid;
+        }
+
+        /** Bytes from the tunnel; waits while the queue is full, which holds up the tunnel. */
+        void deliver(byte[] b) {
+            try {
+                while (!done.get() && !in.offer(b, 1, TimeUnit.SECONDS)) {}
+            } catch (InterruptedException ignored) {
+            }
+        }
+
+        /** The other side closed: what it sent before still goes out, then the socket closes. */
+        void remoteClose() {
+            peerClosed = true;
+            opened.complete(false);
+            if (socket == null) {
+                drop(false);
+                return;
+            }
+            deliver(end);
+        }
+
+        /** Carries the stream both ways until either side ends it. */
+        void pump(Socket c) {
+            socket = c;
+            if (done.get()) {
+                closeSocket();
+                return;
+            }
+            try {
+                pool.execute(
+                        () -> {
+                            try {
+                                OutputStream out = c.getOutputStream();
+                                while (!done.get()) {
+                                    byte[] b = in.take();
+                                    if (b == end) break;
+                                    out.write(b);
+                                    out.flush();
+                                }
+                            } catch (Exception ignored) {
+                            }
+                            drop(true);
+                        });
+            } catch (Exception e) {
+                drop(true);
+                return;
+            }
+            byte[] buf = new byte[CHUNK];
+            try {
+                InputStream input = c.getInputStream();
+                for (int n; (n = input.read(buf)) >= 0; )
+                    if (n > 0) tunnel.send(DATA, sid, buf, 0, n);
+            } catch (Exception ignored) {
+            }
+            drop(true);
+        }
+
+        /** Ends the stream once; tell sends the close to the other side. */
+        void drop(boolean tell) {
+            if (!done.compareAndSet(false, true)) return;
+            tunnel.streams.remove(sid);
+            opened.complete(false);
+            closeSocket();
+            in.clear();
+            in.offer(end);
+            if (tell && !peerClosed) tunnel.sendQuiet(CLOSE, sid, new byte[0]);
+        }
+
+        private void closeSocket() {
+            Socket c = socket;
+            if (c != null)
+                try {
+                    c.close();
+                } catch (IOException ignored) {
+                }
+        }
+    }
+
+    // ---------------------------------------------------------------- SOCKS
+
+    private void serveSocks() {
+        ServerSocket s = socks;
+        while (running) {
+            try {
+                Socket c = s.accept();
+                pool.execute(() -> socks(c));
+            } catch (Exception e) {
+                if (!running) return;
+            }
+        }
+    }
+
+    /** One SOCKS connection: version 5 or 4/4a, CONNECT to IPv4 or a name, no authentication. */
+    private void socks(Socket c) {
+        try {
+            c.setSoTimeout(10_000);
+            DataInputStream in = new DataInputStream(c.getInputStream());
+            OutputStream out = c.getOutputStream();
+            int ver = in.readUnsignedByte();
+            String target;
+            byte[] ok, fail;
+            if (ver == 5) {
+                in.readFully(new byte[in.readUnsignedByte()]);
+                out.write(new byte[] {5, 0});
+                int v = in.readUnsignedByte(), cmd = in.readUnsignedByte();
+                in.readUnsignedByte();
+                int atyp = in.readUnsignedByte();
+                String host;
+                if (atyp == 1) {
+                    byte[] a = new byte[4];
+                    in.readFully(a);
+                    host = InetAddress.getByAddress(a).getHostAddress();
+                } else if (atyp == 3) {
+                    byte[] a = new byte[in.readUnsignedByte()];
+                    in.readFully(a);
+                    host = new String(a, StandardCharsets.US_ASCII);
+                } else {
+                    // IPv6 (4) and anything else: the kiosks speak IPv4 only.
+                    out.write(new byte[] {5, 8, 0, 1, 0, 0, 0, 0, 0, 0});
+                    c.close();
+                    return;
+                }
+                int port = in.readUnsignedShort();
+                ok = new byte[] {5, 0, 0, 1, 0, 0, 0, 0, 0, 0};
+                fail = new byte[] {5, 5, 0, 1, 0, 0, 0, 0, 0, 0};
+                if (v != 5 || cmd != 1) {
+                    out.write(new byte[] {5, 7, 0, 1, 0, 0, 0, 0, 0, 0});
+                    c.close();
+                    return;
+                }
+                target = host + ":" + port;
+            } else if (ver == 4) {
+                int cmd = in.readUnsignedByte(), port = in.readUnsignedShort();
+                byte[] a = new byte[4];
+                in.readFully(a);
+                readNul(in);
+                String host =
+                        a[0] == 0 && a[1] == 0 && a[2] == 0 && a[3] != 0
+                                ? readNul(in) // 4a: the name follows
+                                : InetAddress.getByAddress(a).getHostAddress();
+                ok = new byte[] {0, 90, 0, 0, 0, 0, 0, 0};
+                fail = new byte[] {0, 91, 0, 0, 0, 0, 0, 0};
+                if (cmd != 1) {
+                    out.write(fail);
+                    c.close();
+                    return;
+                }
+                target = host + ":" + port;
+            } else {
+                c.close();
+                return;
+            }
+            Tunnel t = current;
+            Stream s = t == null || state != State.CONNECTED ? null : t.outgoing(target);
+            if (s == null) {
+                out.write(fail);
+                c.close();
+                return;
+            }
+            out.write(ok);
+            out.flush();
+            c.setSoTimeout(0);
+            s.pump(c);
+        } catch (Exception e) {
+            try {
+                c.close();
+            } catch (IOException ignored) {
+            }
+        }
+    }
+
+    private static String readNul(DataInputStream in) throws IOException {
+        StringBuilder s = new StringBuilder();
+        for (int b; (b = in.readUnsignedByte()) != 0 && s.length() < 255; ) s.append((char) b);
+        return s.toString();
+    }
+}
