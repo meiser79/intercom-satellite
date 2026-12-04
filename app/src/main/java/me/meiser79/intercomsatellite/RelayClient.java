@@ -45,6 +45,11 @@ import java.util.function.Supplier;
  * every TCP connection is a stream: the gateway's streams (even ids) are kiosks calling this
  * phone and go to the app's own server on 127.0.0.1; the app's (odd ids) come from a local SOCKS
  * proxy that the HTTP clients use to reach kiosks.
+ *
+ * <p>Nothing on it runs by a timer of its own, for the battery: threads stand still while the CPU
+ * sleeps. An alarm calls {@link #keepalive()} every few minutes instead; that also keeps the
+ * ingress session valid, through a short sign-in, since Home Assistant pings an open WebSocket
+ * every minute.
  */
 final class RelayClient {
     static final byte OPEN = 1, DATA = 2, CLOSE = 3, OPENED = 4;
@@ -56,7 +61,11 @@ final class RelayClient {
                         t.setDaemon(true);
                         return t;
                     });
-    private static final long VALIDATE_EVERY = 60_000, WAIT = 15_000;
+    /**
+     * The ingress session lasts 15 minutes from the last check, and the keepalive alarm comes
+     * every 4 to 7 minutes; the check is due when the next alarm could come too late.
+     */
+    private static final long VALIDATE_EVERY = 6 * 60_000, WAIT = 15_000;
 
     enum State {
         OFF,
@@ -123,7 +132,9 @@ final class RelayClient {
     private final OkHttpClient http;
     private final ExecutorService pool = Executors.newCachedThreadPool();
 
-    private volatile boolean running, paused;
+    private volatile boolean running, paused, retryNow;
+    /** {@link #VALIDATE_EVERY}, shorter in tests. */
+    volatile long validateEvery = VALIDATE_EVERY;
     private final Object wake = new Object();
     private volatile State state = State.OFF;
     private volatile Problem problem = Problem.NONE;
@@ -166,7 +177,6 @@ final class RelayClient {
                         .connectTimeout(10, TimeUnit.SECONDS)
                         .readTimeout(0, TimeUnit.SECONDS)
                         .writeTimeout(10, TimeUnit.SECONDS)
-                        .pingInterval(30, TimeUnit.SECONDS)
                         .followRedirects(false)
                         .build();
     }
@@ -212,6 +222,64 @@ final class RelayClient {
         if (p) closeSession("paused, kiosks reached directly");
         synchronized (wake) {
             wake.notifyAll();
+        }
+    }
+
+    /**
+     * The keepalive, called by an alarm every few minutes with the CPU held awake; returns when
+     * done. The gateway answers a ping with a pong: without one the tunnel is gone and is opened
+     * anew. A gateway that never answered one does not know the keepalive and is not judged by
+     * it. When due, the ingress session is confirmed. Without a tunnel, a pending retry comes now.
+     */
+    void keepalive() throws InterruptedException {
+        Tunnel t = current;
+        if (t == null || state != State.CONNECTED) {
+            synchronized (wake) {
+                wake.notifyAll();
+            }
+            return;
+        }
+        CountDownLatch pong = new CountDownLatch(1);
+        t.pong = pong;
+        boolean sent = t.ws.send(Wire.obj("type", "ping").toString());
+        boolean answered = sent && pong.await(WAIT, TimeUnit.MILLISECONDS);
+        if (answered) t.pongs = true;
+        else if (!sent || t.pongs) {
+            log.accept("relay: no answer to the keepalive, reconnecting");
+            t.ws.cancel();
+            return;
+        }
+        if (System.currentTimeMillis() - t.validated >= validateEvery) validate(t);
+    }
+
+    /** The network changed: a tunnel on the old one is given up, a retry comes at once. */
+    void reconnect() {
+        if (!running || paused) return;
+        Tunnel t = current;
+        if (t != null && t.ws != null) {
+            log.accept("relay: network changed, reconnecting");
+            t.ws.cancel();
+        }
+        retryNow = true;
+        synchronized (wake) {
+            wake.notifyAll();
+        }
+    }
+
+    /** Confirms the ingress session through a short sign-in; one Home Assistant forgot ends the tunnel. */
+    private void validate(Tunnel t) {
+        HaSocket h = null;
+        try {
+            h = signIn();
+            h.call(Wire.obj("type", "supervisor/ingress/validate_session", "session", t.session));
+            t.validated = System.currentTimeMillis();
+        } catch (Failure f) {
+            log.accept("relay: session check: " + f.problem + " " + f.getMessage());
+            if (f.problem == Problem.HA_ERROR) t.ws.cancel();
+        } catch (Exception e) {
+            log.accept("relay: session check: " + e);
+        } finally {
+            if (h != null) h.close();
         }
     }
 
@@ -299,7 +367,8 @@ final class RelayClient {
             } catch (InterruptedException e) {
                 break;
             }
-            if (!wasUp) backoff = Math.min(backoff * 2, 300_000);
+            if (!wasUp) backoff = retryNow ? 5_000 : Math.min(backoff * 2, 300_000);
+            retryNow = false;
         }
     }
 
@@ -313,15 +382,7 @@ final class RelayClient {
             }
             ha = h;
         }
-        JSONObject m = h.next();
-        if (!"auth_required".equals(m.optString("type")))
-            throw new Failure(Problem.HA_ERROR, "Home Assistant did not ask for a token");
-        h.send(Wire.obj("type", "auth", "access_token", haToken));
-        m = h.next();
-        if ("auth_invalid".equals(m.optString("type")))
-            throw new Failure(Problem.TOKEN, m.optString("message"));
-        if (!"auth_ok".equals(m.optString("type")))
-            throw new Failure(Problem.HA_ERROR, "Home Assistant: " + m.optString("type"));
+        h.signIn();
 
         // The gateway announces its slug on the home network; without it there is nothing to ask.
         if (slug.isEmpty()) throw new Failure(Problem.NO_SLUG, "");
@@ -341,6 +402,8 @@ final class RelayClient {
 
         if (paused) return false;
         Tunnel t = new Tunnel();
+        t.session = session;
+        t.validated = System.currentTimeMillis();
         current = t;
         t.ws =
                 http.newWebSocket(
@@ -355,11 +418,14 @@ final class RelayClient {
         }
         if (t.refused != null) throw new Failure(t.problem, t.refused);
         log.accept("relay: connected through " + slug + ", port " + t.port);
-        set(State.CONNECTED, Problem.NONE, "");
-        while (running && !paused) {
-            if (t.closed.await(VALIDATE_EVERY, TimeUnit.MILLISECONDS)) break;
-            h.call(Wire.obj("type", "supervisor/ingress/validate_session", "session", session));
+        // Home Assistant pings its WebSocket every minute, which would wake the phone as often;
+        // the keepalive signs in anew when the session needs confirming.
+        synchronized (this) {
+            if (ha == h) ha = null;
         }
+        h.close();
+        set(State.CONNECTED, Problem.NONE, "");
+        while (running && !paused && !t.closed.await(60_000, TimeUnit.MILLISECONDS)) {}
         log.accept("relay: tunnel closed");
         return true;
     }
@@ -394,7 +460,19 @@ final class RelayClient {
         }
     }
 
-    /** Home Assistant's WebSocket API, used from the relay's thread only. */
+    /** A new connection to Home Assistant's WebSocket API, signed in with the token. */
+    private HaSocket signIn() throws Exception {
+        HaSocket h = new HaSocket(ws(base) + "/api/websocket");
+        try {
+            h.signIn();
+            return h;
+        } catch (Exception e) {
+            h.close();
+            throw e;
+        }
+    }
+
+    /** Home Assistant's WebSocket API, each connection used from one thread only. */
     private final class HaSocket extends WebSocketListener {
         private final BlockingQueue<String> in = new LinkedBlockingQueue<>();
         private final WebSocket ws;
@@ -403,6 +481,18 @@ final class RelayClient {
 
         HaSocket(String url) {
             ws = http.newWebSocket(new Request.Builder().url(url).build(), this);
+        }
+
+        void signIn() throws Exception {
+            JSONObject m = next();
+            if (!"auth_required".equals(m.optString("type")))
+                throw new Failure(Problem.HA_ERROR, "Home Assistant did not ask for a token");
+            send(Wire.obj("type", "auth", "access_token", haToken));
+            m = next();
+            if ("auth_invalid".equals(m.optString("type")))
+                throw new Failure(Problem.TOKEN, m.optString("message"));
+            if (!"auth_ok".equals(m.optString("type")))
+                throw new Failure(Problem.HA_ERROR, "Home Assistant: " + m.optString("type"));
         }
 
         JSONObject next() throws Exception {
@@ -483,6 +573,11 @@ final class RelayClient {
         volatile Problem problem = Problem.REFUSED;
         volatile int port;
         volatile JSONArray kiosks = new JSONArray();
+        String session;
+        volatile long validated;
+        /** The keepalive waiting for its pong, and whether the gateway ever answered one. */
+        volatile CountDownLatch pong;
+        volatile boolean pongs;
         final Map<Integer, Stream> streams = new ConcurrentHashMap<>();
         private int lastId = -1;
 
@@ -508,6 +603,10 @@ final class RelayClient {
                         port = m.optInt("port");
                         kiosks = m.optJSONArray("kiosks") == null ? new JSONArray() : m.getJSONArray("kiosks");
                         welcome.countDown();
+                        break;
+                    case "pong":
+                        CountDownLatch p = pong;
+                        if (p != null) p.countDown();
                         break;
                     case "kiosks":
                         kiosks = m.optJSONArray("kiosks") == null ? new JSONArray() : m.getJSONArray("kiosks");

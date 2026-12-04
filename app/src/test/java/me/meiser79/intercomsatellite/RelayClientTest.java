@@ -48,6 +48,9 @@ public class RelayClientTest {
     private volatile String cookie = "";
     private volatile String slug = SLUG;
     private volatile String closeReason;
+    /** Whether the fake gateway answers the keepalive, as the gateway does since it knows it. */
+    private volatile boolean pongs = true;
+    private final java.util.concurrent.atomic.AtomicInteger haOpen = new java.util.concurrent.atomic.AtomicInteger();
     private final java.util.List<String> commands = new java.util.concurrent.CopyOnWriteArrayList<>();
     private RelayClient client;
     private ServerSocket appServer;
@@ -310,6 +313,60 @@ public class RelayClientTest {
         assertNotNull("the refused request succeeded", refused.get(10, TimeUnit.SECONDS));
     }
 
+    /**
+     * Once the tunnel is up, the connection to Home Assistant closes, so its pings every minute
+     * do not wake the phone; the keepalive signs in anew to confirm the session.
+     */
+    @Test
+    public void keepaliveConfirmsTheSessionWithAShortSignIn() throws Exception {
+        RelayClient c = start(HA_TOKEN, KEY);
+        await(() -> c.state() == RelayClient.State.CONNECTED, "the tunnel");
+        await(() -> haOpen.get() == 0, "Home Assistant's connection to close");
+        c.keepalive();
+        assertFalse(commands.contains("supervisor/ingress/validate_session"));
+        c.validateEvery = 0;
+        c.keepalive();
+        assertTrue(commands.contains("supervisor/ingress/validate_session"));
+        await(() -> haOpen.get() == 0, "the short sign-in to end");
+        assertEquals(RelayClient.State.CONNECTED, c.state());
+    }
+
+    /** A gateway that answered the keepalive before and now stays silent: the tunnel is gone. */
+    @Test
+    public void silentKeepaliveOpensTheTunnelAnew() throws Exception {
+        RelayClient c = start(HA_TOKEN, KEY);
+        await(() -> c.state() == RelayClient.State.CONNECTED, "the tunnel");
+        c.keepalive();
+        int tunnels = server.getRequestCount();
+        pongs = false;
+        c.keepalive();
+        await(() -> server.getRequestCount() > tunnels, "a new tunnel");
+        await(() -> c.state() == RelayClient.State.CONNECTED, "the tunnel again");
+    }
+
+    /** A gateway from before the keepalive never answers it and keeps its tunnel. */
+    @Test
+    public void olderGatewayKeepsItsTunnel() throws Exception {
+        pongs = false;
+        RelayClient c = start(HA_TOKEN, KEY);
+        await(() -> c.state() == RelayClient.State.CONNECTED, "the tunnel");
+        int tunnels = server.getRequestCount();
+        c.keepalive();
+        assertEquals(RelayClient.State.CONNECTED, c.state());
+        assertEquals(tunnels, server.getRequestCount());
+    }
+
+    /** On a new network the tunnel is opened anew at once. */
+    @Test
+    public void reconnectsOnANewNetwork() throws Exception {
+        RelayClient c = start(HA_TOKEN, KEY);
+        await(() -> c.state() == RelayClient.State.CONNECTED, "the tunnel");
+        int tunnels = server.getRequestCount();
+        c.reconnect();
+        await(() -> server.getRequestCount() > tunnels, "a new tunnel");
+        await(() -> c.state() == RelayClient.State.CONNECTED, "the tunnel again");
+    }
+
     @Test
     public void checksTheUrl() {
         assertTrue(RelayClient.validUrl("https://ha.example.org"));
@@ -320,7 +377,23 @@ public class RelayClientTest {
     private final class FakeHa extends WebSocketListener {
         @Override
         public void onOpen(WebSocket ws, Response r) {
+            haOpen.incrementAndGet();
             ws.send("{\"type\":\"auth_required\",\"ha_version\":\"2026.12.0\"}");
+        }
+
+        @Override
+        public void onClosing(WebSocket ws, int code, String reason) {
+            ws.close(1000, null);
+        }
+
+        @Override
+        public void onClosed(WebSocket ws, int code, String reason) {
+            haOpen.decrementAndGet();
+        }
+
+        @Override
+        public void onFailure(WebSocket ws, Throwable t, Response r) {
+            haOpen.decrementAndGet();
         }
 
         @Override
@@ -384,6 +457,10 @@ public class RelayClientTest {
         public void onMessage(WebSocket ws, String text) {
             try {
                 JSONObject m = new JSONObject(text);
+                if ("ping".equals(m.optString("type"))) {
+                    if (pongs) ws.send("{\"type\":\"pong\"}");
+                    return;
+                }
                 hello.complete(m);
                 if (new Wire(KEY).verify(m.getString("token"), "relay") == null) {
                     ws.send("{\"type\":\"error\",\"message\":\"wrong intercom key\"}");

@@ -261,8 +261,22 @@ final class Engine implements IntercomServer.Listener {
     void found(Peer p) {
         if (config.id().equals(p.id)) return;
         p.seen = System.currentTimeMillis();
-        // Found on the network: reached directly from now on, not through the relay.
-        peers.compute(p.addressKey(), (k, old) -> old == null || old.viaRelay ? p : old);
+        // Found on the network: reached directly from now on, not through the relay. It keeps
+        // what the list showed until its check settles, rather than flashing "checking"; mDNS
+        // answers only on the same network, so it counts as home at once, and if the check fails
+        // after all, the relay comes back.
+        peers.compute(
+                p.addressKey(),
+                (k, old) -> {
+                    if (old != null && !old.viaRelay) return old;
+                    if (old != null) {
+                        p.status = old.status;
+                        p.ready = old.ready;
+                        p.video = old.video;
+                        p.version = old.version;
+                    }
+                    return p;
+                });
         io.execute(() -> probe(peers.get(p.addressKey())));
     }
 
@@ -311,11 +325,23 @@ final class Engine implements IntercomServer.Listener {
      * @param local whether the phone is on a local network: Wi-Fi, Ethernet or a VPN
      */
     void tick(boolean local) {
+        tick(local, visible);
+    }
+
+    /** @param relayed whether the kiosks reached through the relay are checked too */
+    private void tick(boolean local, boolean relayed) {
         if (!running) return;
         boolean gone = false;
+        // On a local network the kiosks from the relay are asked directly now and then too: the
+        // phone may be home without a change of network telling it, e.g. when the tunnel came
+        // up on mobile data just before the Wi-Fi took over.
+        long now = System.currentTimeMillis();
+        boolean direct = local && now - askedDirect >= DIRECT_EVERY_MS;
+        if (direct) askedDirect = now;
         for (Peer p : peers.values()) {
             if (p.viaRelay) {
-                if (visible) io.execute(() -> probe(p));
+                if (relayed) io.execute(() -> probe(p));
+                if (direct) io.execute(() -> checkDirect(p));
             } else if (local) {
                 io.execute(() -> probe(p));
             } else if (p.ready || p.status != Peer.Status.UNREACHABLE) {
@@ -330,6 +356,119 @@ final class Engine implements IntercomServer.Listener {
             updateRelayMode();
             changed();
         }
+    }
+
+    /**
+     * The phone's default network changed, e.g. it left the Wi-Fi: the kiosks at home are tried
+     * at once or shown as unreachable, and the relay comes back on the new network. On a Wi-Fi
+     * the kiosks from the relay are first asked directly; back home one answers, the relay
+     * pauses, and the tunnel does not come up again only to go down at once. Otherwise it
+     * reconnects after {@link #SETTLE_MS}.
+     */
+    void networkChanged() {
+        if (!running) return;
+        try {
+            ScheduledFuture<?> before = reconnectLater;
+            if (before != null) before.cancel(false);
+            reconnectLater =
+                    timer.schedule(
+                            () -> {
+                                RelayClient r = relay;
+                                if (r == null) return;
+                                // A call keeps its path, e.g. the tunnel over mobile data, which
+                                // Android keeps up next to the Wi-Fi; after it, all is caught up.
+                                if (active()) heldNetwork = true;
+                                else r.reconnect();
+                            },
+                            SETTLE_MS,
+                            TimeUnit.MILLISECONDS);
+            timer.execute(
+                    () -> {
+                        boolean local = !Discovery.localIp().isEmpty();
+                        Discovery d = discovery;
+                        if (d != null && local) d.again();
+                        // Not through the old tunnel, which is most likely gone with the network.
+                        tick(local, false);
+                        if (local)
+                            for (Peer p : peers.values())
+                                if (p.viaRelay) io.execute(() -> checkDirect(p));
+                    });
+        } catch (java.util.concurrent.RejectedExecutionException stopped) {
+        }
+    }
+
+    /**
+     * Asks the kiosks from the relay directly, one after the other, on a local network; from
+     * the keepalive alarm, so a sleeping phone notices it is home too. The regular check does
+     * the same for a phone that is awake.
+     */
+    void checkRelayedDirect() {
+        checkRelayedDirect(!Discovery.localIp().isEmpty());
+    }
+
+    /** @param local whether the phone is on a local network: Wi-Fi, Ethernet or a VPN */
+    void checkRelayedDirect(boolean local) {
+        if (!running || !local) return;
+        askedDirect = System.currentTimeMillis();
+        for (Peer p : peers.values()) if (p.viaRelay) checkDirect(p);
+    }
+
+    /** How often the kiosks from the relay are asked directly while on a local network. */
+    static final long DIRECT_EVERY_MS = 60_000;
+
+    private volatile long askedDirect;
+
+    /**
+     * A change of network, or the relay's pause at home, waits for the end of the call: either
+     * would cut the tunnel the call may run through.
+     */
+    private volatile boolean heldNetwork, heldPause;
+
+    /** How long after the end of a call what waited for it is done: the hangup goes first. */
+    static final long AFTER_CALL_MS = 2_000;
+
+    /** Does what waited for the end of the call. */
+    private void afterCall() {
+        boolean network = heldNetwork, pause = heldPause;
+        if (!network && !pause) return;
+        try {
+            timer.schedule(
+                    () -> {
+                        if (active()) return; // the next call holds it again
+                        heldNetwork = heldPause = false;
+                        if (network) networkChanged();
+                        else updateRelayMode();
+                    },
+                    AFTER_CALL_MS,
+                    TimeUnit.MILLISECONDS);
+        } catch (RejectedExecutionException stopped) {
+        }
+    }
+
+    /** How long after a change of network the kiosks get to answer directly. */
+    static final long SETTLE_MS = 4_000;
+
+    private volatile ScheduledFuture<?> reconnectLater;
+
+    /**
+     * Asks a kiosk reached through the relay directly at its address; when it answers, it stays
+     * in the list as it was, now reached directly, and the relay pauses. That answer counts as
+     * its check: kiosks answer one identity request a second from an address, and a check right
+     * after would be refused.
+     */
+    void checkDirect(Peer p) {
+        Peer direct = new Peer(p.host, p.adminPort, p.adminTls);
+        try {
+            String id = get(direct, true, "/api/intercom/identity").optString("id");
+            if (!p.viaRelay || p.id.isEmpty() || !p.id.equals(id)) return;
+        } catch (Exception e) {
+            return;
+        }
+        android.util.Log.i("IntercomRelay", "relay: " + p.name + " answers directly, pausing");
+        p.viaRelay = false;
+        p.checked = p.seen = System.currentTimeMillis();
+        updateRelayMode();
+        changed();
     }
 
     /** The app's window came on screen or went away; on screen, every kiosk is checked now. */
@@ -394,9 +533,10 @@ final class Engine implements IntercomServer.Listener {
 
     /**
      * At home, with a kiosk answering directly, the tunnel pauses: the gateway then says goodbye
-     * for this phone and the phone's own announcement stands alone. Away, it comes back.
+     * for this phone and the phone's own announcement stands alone. Away, it comes back. During
+     * a call the pause waits for its end.
      */
-    private void updateRelayMode() {
+    void updateRelayMode() {
         RelayClient r = relay;
         if (r == null) return;
         boolean home = false;
@@ -405,6 +545,10 @@ final class Engine implements IntercomServer.Listener {
                 home = true;
                 break;
             }
+        if (home && active() && r.state() != RelayClient.State.PAUSED) {
+            heldPause = true;
+            return;
+        }
         r.setPaused(home);
     }
 
@@ -1464,6 +1608,7 @@ final class Engine implements IntercomServer.Listener {
                         } catch (Exception ignored) {
                         }
                     });
+        afterCall();
         changed();
     }
 
