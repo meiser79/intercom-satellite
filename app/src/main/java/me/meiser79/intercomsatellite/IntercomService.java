@@ -29,9 +29,18 @@ public final class IntercomService extends Service {
     private String widgetStatus = "";
     private boolean microphone;
     private String availability = "";
+    /**
+     * Whether this phone takes calls shows in the notification, the widgets and the tile. It
+     * changes with the settings, with Android's Do not disturb and by the clock (a snooze that
+     * ends, the quiet hours), so it is checked on each of these rather than polled. The clock's
+     * moments come from a handler, whose time stands still while the phone sleeps: the check
+     * then comes when the screen turns on, without waking the phone. Calls ask the settings
+     * themselves and are not affected.
+     */
     private final Runnable availabilityTick =
             new Runnable() {
                 public void run() {
+                    main.removeCallbacks(this);
                     Engine current = engine;
                     if (current != null) {
                         String next =
@@ -44,9 +53,25 @@ public final class IntercomService extends Service {
                             availability = next;
                             update();
                         }
+                        long at = current.config.nextAvailabilityChange();
+                        if (at > 0)
+                            main.postDelayed(
+                                    this, Math.max(1000, at - System.currentTimeMillis() + 500));
                     }
-                    main.postDelayed(this, 5000);
                 }
+            };
+    private final BroadcastReceiver availabilityChanges =
+            new BroadcastReceiver() {
+                public void onReceive(Context c, Intent i) {
+                    main.post(availabilityTick);
+                }
+            };
+    private final SharedPreferences.OnSharedPreferenceChangeListener settingsChanges =
+            (prefs, key) -> {
+                if (key == null
+                        || key.startsWith("dnd")
+                        || key.startsWith("quiet")
+                        || key.equals("followAndroidDnd")) main.post(availabilityTick);
             };
     static volatile String lastError = "";
     static final String ENABLE = "enable", STOP = "stop", DECLINE = "decline", RELOAD = "reload";
@@ -80,6 +105,14 @@ public final class IntercomService extends Service {
                 1,
                 ongoing(getString(R.string.notif_starting)),
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
+        IntentFilter changes = new IntentFilter();
+        changes.addAction(NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED);
+        changes.addAction(Intent.ACTION_SCREEN_ON);
+        changes.addAction(Intent.ACTION_TIME_CHANGED);
+        changes.addAction(Intent.ACTION_TIMEZONE_CHANGED);
+        registerReceiver(availabilityChanges, changes, Context.RECEIVER_NOT_EXPORTED);
+        getSharedPreferences("intercom", MODE_PRIVATE)
+                .registerOnSharedPreferenceChangeListener(settingsChanges);
         main.post(availabilityTick);
     }
 
@@ -107,16 +140,9 @@ public final class IntercomService extends Service {
                     throw new Exception(getString(R.string.err_key_missing));
                 engine = new Engine(this, config, () -> main.post(this::update));
                 engine.start();
+                main.post(availabilityTick);
                 lastError = "";
                 config.prefs.edit().putBoolean("enabledBefore", true).apply();
-                WifiManager wifi =
-                        (WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
-                if (wifi != null && wifiLock == null) {
-                    wifiLock =
-                            wifi.createWifiLock(
-                                    WifiManager.WIFI_MODE_FULL_HIGH_PERF, "IntercomSatellite:WiFi");
-                    wifiLock.acquire();
-                }
             } catch (Exception e) {
                 lastError = getString(R.string.toast_start_failed, e.getMessage());
                 stopSelf();
@@ -393,15 +419,33 @@ public final class IntercomService extends Service {
      * Keeps the CPU awake only while a call or announcement runs. In between, the phone may sleep:
      * a kiosk connecting wakes it, and the Engine then holds a short lock until the call is set up.
      */
+    /**
+     * From the ring to the end of a call the CPU stays awake and Wi-Fi out of its power save, for
+     * steady sound and pictures. Between calls Wi-Fi saves power: a call coming in still arrives,
+     * a moment later. Since Android 14 the Wi-Fi lock acts as WIFI_MODE_FULL_LOW_LATENCY, which
+     * works only while the app is on screen.
+     */
+    @SuppressWarnings("deprecation") // WIFI_MODE_FULL_HIGH_PERF: Android replaces it, see above
     private void stayAwake(boolean busy) {
         if (busy && wake == null) {
             wake =
                     getSystemService(PowerManager.class)
                             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "IntercomSatellite:call");
             wake.acquire();
+            WifiManager wifi =
+                    (WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
+            if (wifi != null) {
+                wifiLock =
+                        wifi.createWifiLock(
+                                WifiManager.WIFI_MODE_FULL_HIGH_PERF, "IntercomSatellite:call");
+                wifiLock.setReferenceCounted(false);
+                wifiLock.acquire();
+            }
         } else if (!busy && wake != null) {
             if (wake.isHeld()) wake.release();
             wake = null;
+            if (wifiLock != null && wifiLock.isHeld()) wifiLock.release();
+            wifiLock = null;
         }
     }
 
@@ -480,6 +524,9 @@ public final class IntercomService extends Service {
 
     public void onDestroy() {
         main.removeCallbacks(availabilityTick);
+        unregisterReceiver(availabilityChanges);
+        getSharedPreferences("intercom", MODE_PRIVATE)
+                .unregisterOnSharedPreferenceChangeListener(settingsChanges);
         instance = null;
         if (engine != null) {
             engine.stop();

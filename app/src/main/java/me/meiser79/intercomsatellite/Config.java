@@ -195,6 +195,30 @@ final class Config {
                 LocalDateTime.now());
     }
 
+    /**
+     * When dnd() or quiet() can next change by the clock, in milliseconds since the epoch: the
+     * end of a snooze or a boundary of the quiet hours; 0 for never.
+     */
+    long nextAvailabilityChange() {
+        long now = clock.getAsLong(), next = 0;
+        long until = dndUntil();
+        if (prefs.getBoolean("dnd", false) && until > now) next = until;
+        if (quietEnabled()) {
+            long quiet =
+                    QuietHours.nextChange(
+                                    quietStart(),
+                                    prefs.getInt("quietEnd", 420),
+                                    java.time.LocalDateTime.ofInstant(
+                                            java.time.Instant.ofEpochMilli(now),
+                                            java.time.ZoneId.systemDefault()))
+                            .atZone(java.time.ZoneId.systemDefault())
+                            .toInstant()
+                            .toEpochMilli();
+            if (next == 0 || quiet < next) next = quiet;
+        }
+        return next;
+    }
+
     boolean blocks(String id) {
         return dnd() || androidDnd() || (quiet() && !exceptions().contains(id));
     }
