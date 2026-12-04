@@ -19,6 +19,13 @@ import javax.security.auth.x500.X500Principal;
 
 final class Tls {
     private final Config config;
+    /** The relay's SOCKS proxy while the tunnel is up; kiosks found through it use it. */
+    volatile java.net.Proxy proxy;
+
+    /** The proxy for a kiosk reached through the relay, else null. */
+    private java.net.Proxy proxyFor(Peer p) {
+        return p.viaRelay ? proxy : null;
+    }
 
     Tls(Config config) {
         this.config = config;
@@ -50,6 +57,9 @@ final class Tls {
                         .pingInterval(15, TimeUnit.SECONDS)
                         .followRedirects(false)
                         .followSslRedirects(false);
+        java.net.Proxy relay = proxyFor(p);
+        if (p.viaRelay && relay == null) throw new java.io.IOException("relay not connected");
+        if (relay != null) b.proxy(relay);
         if (admin ? p.adminTls : p.tls) {
             String expected = saved(p, admin);
             X509TrustManager tm =
@@ -106,8 +116,15 @@ final class Tls {
                 };
         SSLContext ssl = SSLContext.getInstance("TLS");
         ssl.init(null, new TrustManager[] {tm}, new SecureRandom());
-        try (Socket raw = new Socket()) {
-            raw.connect(new InetSocketAddress(p.host, admin ? p.adminPort : p.port), 4000);
+        java.net.Proxy relay = proxyFor(p);
+        if (p.viaRelay && relay == null) throw new java.io.IOException("relay not connected");
+        try (Socket raw = relay == null ? new Socket() : new Socket(relay)) {
+            int port = admin ? p.adminPort : p.port;
+            raw.connect(
+                    relay == null
+                            ? new InetSocketAddress(p.host, port)
+                            : InetSocketAddress.createUnresolved(p.host, port),
+                    relay == null ? 4000 : 12000);
             raw.setSoTimeout(4000);
             try (SSLSocket s =
                     (SSLSocket)

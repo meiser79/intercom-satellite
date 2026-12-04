@@ -25,7 +25,7 @@ final class SettingsTransfer {
     /** Kept on import and left out of an export. */
     static boolean local(String key) {
         return switch (key) {
-            case "id", "secret", "installed", "enabledBefore", "shortcuts", "history" -> true;
+            case "id", "secret", "relayToken", "installed", "enabledBefore", "shortcuts", "history" -> true;
             default ->
                     key.startsWith("widget:")
                             || key.startsWith("announceWidget:")
