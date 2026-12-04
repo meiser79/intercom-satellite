@@ -18,6 +18,30 @@
 
 9. **Do not disturb for …** on the home screen offers 30 minutes, two hours, until 07:00 tomorrow, or no end. The end time survives a restart. Turning it off ends the timer immediately. When it expires, your scheduled quiet hours stay active; the status notification updates within five seconds while reception is running.
 
+## Calls away from home
+
+Away from home, over mobile data or another Wi-Fi, the app reaches the kiosks through Home Assistant. This needs the [Kiosk Satellite Intercom Gateway](https://github.com/meiser79/kiosk-satellite-intercom-gateway) app in Home Assistant, set up with the same intercom key, and Home Assistant reachable from outside over `https://`, through Nabu Casa or your own reverse proxy.
+
+1. In Home Assistant, sign in as the user the phone should use (it need not be an administrator) and create a token under **Profile → Security → Long-lived access tokens**.
+2. In the app, under **Settings → Calls away from home**, turn it on and enter the **Home Assistant address** you use from outside, for example `https://ha.example.org`, and the **token**.
+3. Connect the phone to the home Wi-Fi once. The gateway announces itself there, and the app fills in the **App slug** by itself. Away from home, copy the slug from the gateway's settings page in Home Assistant instead.
+
+The status below the fields shows what the connection is doing:
+
+| Status | Meaning |
+| --- | --- |
+| Connected: N kiosks, reachable at port P. | Kiosks can be called and can call this phone, with video too. The home screen shows *Via Home Assistant* in place of the phone's address. |
+| At home: the kiosks are reached directly. | The phone is on the home network; the connection waits until you leave. |
+| Connecting… | The app is connecting, or trying again after an error. |
+| Home Assistant rejected the token. | Create a new token and paste it. |
+| The gateway app is not known yet. | Connect to the home Wi-Fi once, or enter the slug. |
+| The gateway app was not found. | Check the slug, and that the gateway is installed and started. |
+| The gateway refused the phone: the intercom key differs. | Use the same key in the app and the gateway. |
+| Home Assistant cannot be reached. / answered with HTTP … | Check the address and the phone's internet connection. |
+| The secure connection to Home Assistant failed. | The certificate of Home Assistant's address is not trusted by the phone. |
+
+Away from home the app keeps the connection open in the background, which needs **Background reception**. If the connection drops every minute, the reverse proxy in front of Home Assistant closes quiet connections: set `proxy_read_timeout 600s;` in NGINX. The token is stored encrypted on the phone and is not part of a settings export.
+
 ## Reception while the phone is locked
 
 When the intercom first runs, the app asks to allow unrestricted battery use, and, while calls ring in the app, to show them full screen on the lock screen. Whatever you skip or later take back shows up in **Settings** as **Background reception** or **Calls on the lock screen**. Some manufacturers still limit background activity. Active reception uses more battery. **Turn off availability** stops it; the app then does not start automatically after a restart.
@@ -27,5 +51,7 @@ During an incoming call, the app is shown above the lock screen. At all other ti
 ## Security
 
 TLS must be set the same way on the phone and the kiosk. With TLS, confirm each kiosk's certificate by its SHA-256 fingerprint. The app never falls back to an unencrypted connection.
+
+Calls away from home go through your own Home Assistant, signed in with your token; the gateway takes only phones with the intercom key and lets them reach only the kiosks.
 
 Calls are not recorded and no cloud is used. Minimum supported version: Android 12.
