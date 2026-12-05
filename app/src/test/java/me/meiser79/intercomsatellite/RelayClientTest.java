@@ -44,12 +44,19 @@ public class RelayClientTest {
     private final MockWebServer server = new MockWebServer();
     private final BlockingQueue<byte[]> frames = new LinkedBlockingQueue<>();
     private final CompletableFuture<JSONObject> hello = new CompletableFuture<>();
+    /** Every hello, in order. */
+    private final BlockingQueue<JSONObject> hellos = new LinkedBlockingQueue<>();
+    /** The fake gateway's secret to resume with, and what it got per stream when resumed. */
+    private static final String SECRET = "geheim";
+    private volatile JSONObject resumeGot;
     private volatile WebSocket gateway;
     private volatile String cookie = "";
     private volatile String slug = SLUG;
     private volatile String closeReason;
     /** Whether the fake gateway answers the keepalive, as the gateway does since it knows it. */
     private volatile boolean pongs = true;
+    /** How many tunnel requests the fake proxy in front of the gateway fails with 502. */
+    private final java.util.concurrent.atomic.AtomicInteger failTunnels = new java.util.concurrent.atomic.AtomicInteger();
     private final java.util.concurrent.atomic.AtomicInteger haOpen = new java.util.concurrent.atomic.AtomicInteger();
     private final java.util.List<String> commands = new java.util.concurrent.CopyOnWriteArrayList<>();
     private RelayClient client;
@@ -66,6 +73,8 @@ public class RelayClientTest {
                             return new MockResponse().withWebSocketUpgrade(new FakeHa());
                         if ((INGRESS + "relay/tunnel").replace("//", "/").equals(r.getPath())) {
                             cookie = r.getHeader("Cookie");
+                            if (failTunnels.getAndUpdate(n -> Math.max(0, n - 1)) > 0)
+                                return new MockResponse().setResponseCode(502);
                             return new MockResponse().withWebSocketUpgrade(new FakeGateway());
                         }
                         return new MockResponse().setResponseCode(404);
@@ -354,7 +363,7 @@ public class RelayClientTest {
         assertEquals(RelayClient.State.CONNECTED, c.state());
     }
 
-    /** A gateway that answered the keepalive before and now stays silent: the tunnel is gone. */
+    /** A gateway that does not answer the keepalive: the tunnel is gone. */
     @Test
     public void silentKeepaliveOpensTheTunnelAnew() throws Exception {
         RelayClient c = start(HA_TOKEN, KEY);
@@ -367,18 +376,6 @@ public class RelayClientTest {
         await(() -> c.state() == RelayClient.State.CONNECTED, "the tunnel again");
     }
 
-    /** A gateway from before the keepalive never answers it and keeps its tunnel. */
-    @Test
-    public void olderGatewayKeepsItsTunnel() throws Exception {
-        pongs = false;
-        RelayClient c = start(HA_TOKEN, KEY);
-        await(() -> c.state() == RelayClient.State.CONNECTED, "the tunnel");
-        int tunnels = server.getRequestCount();
-        c.keepalive();
-        assertEquals(RelayClient.State.CONNECTED, c.state());
-        assertEquals(tunnels, server.getRequestCount());
-    }
-
     /** On a new network the tunnel is opened anew at once. */
     @Test
     public void reconnectsOnANewNetwork() throws Exception {
@@ -388,6 +385,76 @@ public class RelayClientTest {
         c.reconnect();
         await(() -> server.getRequestCount() > tunnels, "a new tunnel");
         await(() -> c.state() == RelayClient.State.CONNECTED, "the tunnel again");
+    }
+
+    /** Reads the stream's data frames until want arrived; acks on the way are left out. */
+    private String data(int id, String want) throws InterruptedException {
+        StringBuilder got = new StringBuilder();
+        while (got.length() < want.length()) {
+            Object[] f = next();
+            if ((byte) f[0] == RelayClient.ACK) continue;
+            assertEquals(RelayClient.DATA, f[0]);
+            assertEquals(id, f[1]);
+            got.append(f[2]);
+        }
+        return got.toString();
+    }
+
+    /**
+     * A tunnel that breaks keeps its streams: the next one resumes it, says what arrived and
+     * sends again what the gateway did not get; the app's own connection stays.
+     */
+    @Test
+    public void resumesABrokenTunnel() throws Exception {
+        RelayClient c = start(HA_TOKEN, KEY);
+        await(() -> c.state() == RelayClient.State.CONNECTED, "the tunnel");
+        assertEquals("", hellos.take().getString("resume"));
+        send(RelayClient.OPEN, 2, "10.0.0.5");
+        assertEquals(RelayClient.OPENED, next()[0]);
+        Integer port = accepted.poll(5, TimeUnit.SECONDS);
+        assertNotNull(port);
+        send(RelayClient.DATA, 2, "ping");
+        assertEquals("ping", data(2, "ping"));
+
+        // The gateway got none of it: the echo is lost with the tunnel, cut by a new network.
+        resumeGot = new JSONObject().put("2", 0);
+        c.reconnect();
+        JSONObject again = hellos.poll(10, TimeUnit.SECONDS);
+        assertNotNull("no second hello", again);
+        assertEquals(SECRET, again.getString("resume"));
+        assertEquals(4, again.getJSONObject("got").getLong("2"));
+        assertEquals("ping", data(2, "ping"));
+        await(() -> c.state() == RelayClient.State.CONNECTED, "the tunnel again");
+        send(RelayClient.DATA, 2, "more");
+        assertEquals("more", data(2, "more"));
+        assertNull("a new connection to the app's server", accepted.poll(200, TimeUnit.MILLISECONDS));
+    }
+
+    /**
+     * A try to resume that fails, e.g. with a 502 from a proxy while the network changes, keeps
+     * the streams: the next try resumes them.
+     */
+    @Test
+    public void aFailedTryToResumeKeepsTheStreams() throws Exception {
+        RelayClient c = start(HA_TOKEN, KEY);
+        await(() -> c.state() == RelayClient.State.CONNECTED, "the tunnel");
+        hellos.take();
+        send(RelayClient.OPEN, 2, "10.0.0.5");
+        assertEquals(RelayClient.OPENED, next()[0]);
+        assertNotNull(accepted.poll(5, TimeUnit.SECONDS));
+        send(RelayClient.DATA, 2, "ping");
+        assertEquals("ping", data(2, "ping"));
+
+        resumeGot = new JSONObject().put("2", 4);
+        failTunnels.set(1);
+        c.reconnect();
+        JSONObject again = hellos.poll(20, TimeUnit.SECONDS);
+        assertNotNull("no hello after the failed try", again);
+        assertEquals(SECRET, again.getString("resume"));
+        assertTrue("stream 2 given up", again.getJSONObject("got").has("2"));
+        await(() -> c.state() == RelayClient.State.CONNECTED, "the tunnel again");
+        send(RelayClient.DATA, 2, "more");
+        assertEquals("more", data(2, "more"));
     }
 
     /** Only who knows the secret gets through the tunnel's proxy: other apps reach 127.0.0.1 too. */
@@ -421,6 +488,55 @@ public class RelayClientTest {
             assertEquals(-1, s.getInputStream().read());
         }
         assertNull("a stream was opened", frames.poll(300, TimeUnit.MILLISECONDS));
+    }
+
+    /** A gateway that does not resume: the streams of the broken tunnel are closed. */
+    @Test
+    public void dropsTheStreamsWhenNotResumed() throws Exception {
+        RelayClient c = start(HA_TOKEN, KEY);
+        await(() -> c.state() == RelayClient.State.CONNECTED, "the tunnel");
+        hellos.take();
+        send(RelayClient.OPEN, 2, "10.0.0.5");
+        assertEquals(RelayClient.OPENED, next()[0]);
+        resumeGot = null;
+        c.reconnect();
+        JSONObject again = hellos.poll(10, TimeUnit.SECONDS);
+        assertNotNull("no second hello", again);
+        assertEquals(SECRET, again.getString("resume"));
+        await(() -> c.state() == RelayClient.State.CONNECTED, "the tunnel again");
+        // The stream is gone: data for it goes nowhere, and a new one with its id is taken.
+        send(RelayClient.OPEN, 2, "10.0.0.5");
+        assertEquals(RelayClient.OPENED, next()[0]);
+    }
+
+    /** A tunnel the gateway closes on purpose is not resumed. */
+    @Test
+    public void aClosedTunnelIsNotResumed() throws Exception {
+        RelayClient c = start(HA_TOKEN, KEY);
+        await(() -> c.state() == RelayClient.State.CONNECTED, "the tunnel");
+        hellos.take();
+        gateway.close(1000, "the intercom connected again");
+        JSONObject again = hellos.poll(10, TimeUnit.SECONDS);
+        assertNotNull("no second hello", again);
+        assertEquals("", again.getString("resume"));
+    }
+
+    /** The phone acknowledges what arrived, after 64 KB at the latest. */
+    @Test
+    public void acknowledges() throws Exception {
+        RelayClient c = start(HA_TOKEN, KEY);
+        await(() -> c.state() == RelayClient.State.CONNECTED, "the tunnel");
+        send(RelayClient.OPEN, 2, "10.0.0.5");
+        assertEquals(RelayClient.OPENED, next()[0]);
+        String chunk = "x".repeat(30_000);
+        for (int i = 0; i < 3; i++) send(RelayClient.DATA, 2, chunk);
+        long acked = 0;
+        while (acked == 0) {
+            Object[] f = next();
+            if ((byte) f[0] == RelayClient.ACK)
+                acked = ByteBuffer.wrap(((String) f[2]).getBytes(StandardCharsets.ISO_8859_1)).getLong();
+        }
+        assertTrue("acked " + acked, acked >= RelayClient.ACK_EVERY);
     }
 
     @Test
@@ -520,15 +636,23 @@ public class RelayClientTest {
                     return;
                 }
                 hello.complete(m);
+                hellos.add(m);
                 if (new Wire(KEY).verify(m.getString("token"), "relay") == null) {
                     ws.send("{\"type\":\"error\",\"message\":\"wrong intercom key\"}");
                     ws.close(1000, null);
                     return;
                 }
                 gateway = ws;
-                ws.send(
-                        "{\"type\":\"welcome\",\"gateway\":\"g1\",\"version\":\"test\",\"port\":2331,"
-                                + "\"kiosks\":[{\"id\":\"a1b2\",\"name\":\"Flur\",\"address\":\"10.0.0.5\",\"port\":2324,\"tls\":false}]}");
+                JSONObject welcome =
+                        new JSONObject(
+                                "{\"type\":\"welcome\",\"gateway\":\"g1\",\"version\":\"test\",\"port\":2331,"
+                                        + "\"kiosks\":[{\"id\":\"a1b2\",\"name\":\"Flur\",\"address\":\"10.0.0.5\",\"port\":2324,\"tls\":false}]}");
+                // Like the gateway since it can resume: a session for who asks, and on resume
+                // what it got.
+                welcome.put("session", SECRET);
+                if (SECRET.equals(m.optString("resume")) && resumeGot != null)
+                    welcome.put("resumed", true).put("got", resumeGot);
+                ws.send(welcome.toString());
             } catch (Exception e) {
                 throw new AssertionError(e);
             }

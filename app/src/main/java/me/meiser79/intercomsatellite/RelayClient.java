@@ -23,6 +23,8 @@ import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
+import java.util.Arrays;
 import java.util.Iterator;
 import java.util.Map;
 import java.util.concurrent.BlockingQueue;
@@ -56,9 +58,13 @@ import javax.net.SocketFactory;
  * sleeps. An alarm calls {@link #keepalive()} every few minutes instead; that also keeps the
  * ingress session valid, through a short sign-in, since Home Assistant pings an open WebSocket
  * every minute.
+ *
+ * <p>A tunnel that breaks keeps its streams for a moment: the next one, over whatever network
+ * there is, resumes it with the gateway's secret, and both sides send again what the other has
+ * not acknowledged ("Carrying a call over a change of network" in docs/Relay.md).
  */
 final class RelayClient {
-    static final byte OPEN = 1, DATA = 2, CLOSE = 3, OPENED = 4;
+    static final byte OPEN = 1, DATA = 2, CLOSE = 3, OPENED = 4, ACK = 5;
     private static final int CHUNK = 32 * 1024, SEND_QUEUE_LIMIT = 1 << 20, MAX_STREAMS = 64;
     /**
      * How many of the gateway's bytes may wait for one local socket; a stream whose socket takes
@@ -67,6 +73,13 @@ final class RelayClient {
     private static final long STREAM_QUEUE = 4 << 20;
     /** The SOCKS user name; the password is {@link #secret}. */
     private static final String SOCKS_USER = "relay";
+    /**
+     * An ack goes out after this many bytes of a stream at the latest; bytes not yet acknowledged
+     * are kept up to RETAIN for resending.
+     */
+    static final int ACK_EVERY = 64 * 1024, RETAIN = 8 << 20;
+    /** How long a broken tunnel's streams wait for the next one; the gateway waits 30 seconds. */
+    static final long RESUME_MS = 25_000;
     private static final java.util.concurrent.ScheduledExecutorService LATER =
             Executors.newSingleThreadScheduledExecutor(
                     r -> {
@@ -163,6 +176,16 @@ final class RelayClient {
     /** What a connection to the SOCKS proxy signs in with; new at each start. */
     private final String secret;
     private HaSocket ha;
+    /** The tunnel's streams; they outlast a connection that breaks, for the next to take over. */
+    private final Map<Integer, Stream> streams = new ConcurrentHashMap<>();
+    private int lastId = -1;
+    /** The gateway's secret to resume the tunnel with, null when it cannot. */
+    private volatile String resumeSecret;
+    /** When the tunnel broke and kept its streams, 0 when it did not. */
+    private volatile long lostAt;
+    /** Keeps a stream's data in order with its resending; guards the kept bytes. */
+    private final Object out = new Object();
+    private long retained;
 
     /**
      * @param base Home Assistant's external URL, e.g. https://ha.example.org
@@ -226,7 +249,7 @@ final class RelayClient {
         if (!running) return;
         running = false;
         if (loop != null) loop.interrupt();
-        closeSession("stopped");
+        closeSession("stopped", false);
         try {
             socks.close();
         } catch (IOException ignored) {
@@ -245,7 +268,7 @@ final class RelayClient {
         if (paused == p) return;
         paused = p;
         log.accept(p ? "relay: paused, kiosks reached directly" : "relay: resumed");
-        if (p) closeSession("paused, kiosks reached directly");
+        if (p) closeSession("paused, kiosks reached directly", false);
         synchronized (wake) {
             wake.notifyAll();
         }
@@ -254,8 +277,7 @@ final class RelayClient {
     /**
      * The keepalive, called by an alarm every few minutes with the CPU held awake; returns when
      * done. The gateway answers a ping with a pong: without one the tunnel is gone and is opened
-     * anew. A gateway that never answered one does not know the keepalive and is not judged by
-     * it. When due, the ingress session is confirmed. Without a tunnel, a pending retry comes now.
+     * anew. When due, the ingress session is confirmed. Without a tunnel, a pending retry comes now.
      */
     void keepalive() throws InterruptedException {
         Tunnel t = current;
@@ -269,8 +291,9 @@ final class RelayClient {
         t.pong = pong;
         boolean sent = t.ws.send(Wire.obj("type", "ping").toString());
         boolean answered = sent && pong.await(WAIT, TimeUnit.MILLISECONDS);
-        if (answered) t.pongs = true;
-        else if (!sent || t.pongs) {
+        if (answered) {
+            for (Stream s : streams.values()) if (s.got.get() > s.ackSent) ack(s);
+        } else {
             log.accept("relay: no answer to the keepalive, reconnecting");
             t.ws.cancel();
             return;
@@ -507,7 +530,7 @@ final class RelayClient {
                 log.accept("relay: " + m);
                 if (!paused) set(State.FAILED, network(e, Problem.OTHER), m);
             }
-            closeSession("reconnecting");
+            closeSession("reconnecting", true);
             if (!running) break;
             if (paused) continue;
             if (wasUp) {
@@ -556,6 +579,9 @@ final class RelayClient {
 
         if (paused) return false;
         Tunnel t = new Tunnel();
+        if (lostAt != 0 && System.currentTimeMillis() - lostAt <= RESUME_MS)
+            t.resume = resumeSecret;
+        else if (lostAt != 0) dropAll("too late to resume");
         t.session = session;
         t.validated = System.currentTimeMillis();
         current = t;
@@ -571,7 +597,13 @@ final class RelayClient {
             throw new Failure(Problem.GATEWAY_SILENT, "no answer from the gateway");
         }
         if (t.refused != null) throw new Failure(t.problem, t.refused);
-        log.accept("relay: connected through " + slug + ", port " + t.port);
+        log.accept(
+                "relay: "
+                        + (t.resumed ? "resumed" : "connected")
+                        + " through "
+                        + slug
+                        + ", port "
+                        + t.port);
         // Home Assistant pings its WebSocket every minute, which would wake the phone as often;
         // the keepalive signs in anew when the session needs confirming.
         synchronized (this) {
@@ -585,18 +617,28 @@ final class RelayClient {
     }
 
 
-    /** Closes the tunnel with a reason the gateway logs; a gateway that does not answer is cut. */
-    private synchronized void closeSession(String why) {
+    /**
+     * Closes the tunnel with a reason the gateway logs; a gateway that does not answer is cut.
+     *
+     * @param keep whether streams kept from a tunnel that broke stay for the next one
+     */
+    private synchronized void closeSession(String why, boolean keep) {
         Tunnel t = current;
         current = null;
         if (t != null) {
+            if (!keep) t.leaving = true;
             WebSocket ws = t.ws;
-            if (ws != null) {
+            if (ws != null && keep && lostAt != 0) {
+                // A try to resume that failed: cut, not closed. A normal close would tell the
+                // gateway the tunnel ends on purpose, and should it have taken this connection
+                // over already, it would give up the streams that are still to be resumed.
+                ws.cancel();
+            } else if (ws != null) {
                 ws.close(1000, why);
                 LATER.schedule(ws::cancel, 2, TimeUnit.SECONDS);
             }
-            t.closeAll();
         }
+        if (!keep || lostAt == 0) dropAll(null);
         if (ha != null) ha.close();
         ha = null;
     }
@@ -729,23 +771,36 @@ final class RelayClient {
         volatile JSONArray kiosks = new JSONArray();
         String session;
         volatile long validated;
-        /** The keepalive waiting for its pong, and whether the gateway ever answered one. */
+        /** The keepalive waiting for its pong. */
         volatile CountDownLatch pong;
-        volatile boolean pongs;
-        final Map<Integer, Stream> streams = new ConcurrentHashMap<>();
-        private int lastId = -1;
+        /** The secret to resume a tunnel that broke with, empty for a new one. */
+        String resume = "";
+        /** Up after the welcome; resumed when it took over the streams of one that broke. */
+        volatile boolean up, resumed;
+        /** This side closes it on purpose: its streams go with it. */
+        volatile boolean leaving;
 
         @Override
         public void onOpen(WebSocket w, Response r) {
-            w.send(
+            ws = w;
+            JSONObject hello =
                     Wire.obj(
-                                    "type", "hello",
-                                    "id", id,
-                                    "name", name,
-                                    "version", version,
-                                    "tls", tls,
-                                    "token", helloToken.get())
-                            .toString());
+                            "type", "hello",
+                            "id", id,
+                            "name", name,
+                            "version", version,
+                            "tls", tls,
+                            "token", helloToken.get(),
+                            "resume", resume);
+            if (!resume.isEmpty()) {
+                JSONObject got = new JSONObject();
+                try {
+                    for (Stream s : streams.values()) got.put(String.valueOf(s.sid), s.got.get());
+                    hello.put("got", got);
+                } catch (org.json.JSONException ignored) {
+                }
+            }
+            w.send(hello.toString());
         }
 
         @Override
@@ -756,6 +811,7 @@ final class RelayClient {
                     case "welcome":
                         port = m.optInt("port");
                         kiosks = m.optJSONArray("kiosks") == null ? new JSONArray() : m.getJSONArray("kiosks");
+                        welcomed(this, m);
                         welcome.countDown();
                         break;
                     case "pong":
@@ -799,7 +855,14 @@ final class RelayClient {
                     if (s != null) s.opened.complete(true);
                     break;
                 case DATA:
-                    if (s != null) s.deliver(payload);
+                    if (s != null) {
+                        long n = s.got.addAndGet(payload.length);
+                        if (n - s.ackSent >= ACK_EVERY) ack(s);
+                        s.deliver(payload);
+                    }
+                    break;
+                case ACK:
+                    if (s != null && payload.length == 8) s.acked(ByteBuffer.wrap(payload).getLong());
                     break;
                 case CLOSE:
                     if (s != null) s.remoteClose();
@@ -808,29 +871,45 @@ final class RelayClient {
             }
         }
 
+        /** The gateway closes on purpose: the close is answered, and nothing is resumed. */
+        @Override
+        public void onClosing(WebSocket w, int code, String reason) {
+            w.close(1000, null);
+            end(null, false);
+        }
+
         @Override
         public void onClosed(WebSocket w, int code, String reason) {
-            end(null);
+            end(null, false);
         }
 
         @Override
         public void onFailure(WebSocket w, Throwable t, Response r) {
             String why = r != null ? "gateway: HTTP " + r.code() : t.getMessage();
-            end(why == null ? "tunnel failed" : why);
+            end(why == null ? "tunnel failed" : why, r == null);
         }
 
-        private void end(String why) {
+        /** @param broke whether the connection broke rather than was closed */
+        private void end(String why, boolean broke) {
             if (refused == null && welcome.getCount() > 0 && why != null) {
                 refused = why;
                 problem = Problem.GATEWAY_FAILED;
             }
+            // Decided before the latches open: the relay's thread then closes the session and
+            // must find the streams kept. A tunnel another took over has no say about them.
+            Tunnel now = current;
+            boolean mine = now == null || now == this;
+            boolean keep = mine && broke && up && !leaving && running;
+            if (keep) {
+                lostAt = System.currentTimeMillis();
+                log.accept("relay: tunnel lost, keeping " + streams.size() + " streams to resume");
+                LATER.schedule(RelayClient.this::forgetLost, RESUME_MS + 1_000, TimeUnit.MILLISECONDS);
+            }
             welcome.countDown();
             closed.countDown();
-            closeAll();
-        }
-
-        void closeAll() {
-            for (Stream s : streams.values()) s.drop(false);
+            // While a broken tunnel's streams wait to be resumed, a try that fails takes nothing
+            // with it: the next try may still make it, and forgetLost ends the wait.
+            if (mine && !keep && lostAt == 0) dropAll(null);
         }
 
         /** A kiosk connects to this phone: the stream goes to the app's own server. */
@@ -840,7 +919,7 @@ final class RelayClient {
                 sendQuiet(CLOSE, sid, new byte[0]);
                 return;
             }
-            Stream s = new Stream(this, sid);
+            Stream s = new Stream(sid);
             streams.put(sid, s);
             try {
                 pool.execute(
@@ -871,14 +950,14 @@ final class RelayClient {
         /** Opens a stream to a kiosk for the SOCKS proxy; null when the gateway refuses it. */
         Stream outgoing(String target) throws Exception {
             int sid;
-            synchronized (this) {
+            synchronized (streams) {
                 if (streams.size() >= MAX_STREAMS) return null;
                 do {
                     lastId = lastId >= Integer.MAX_VALUE - 2 ? 1 : lastId + 2;
                 } while (streams.containsKey(lastId));
                 sid = lastId;
             }
-            Stream s = new Stream(this, sid);
+            Stream s = new Stream(sid);
             streams.put(sid, s);
             byte[] t = target.getBytes(StandardCharsets.UTF_8);
             try {
@@ -923,7 +1002,6 @@ final class RelayClient {
 
     /** One TCP connection carried in the tunnel. */
     private final class Stream {
-        private final Tunnel tunnel;
         private final int sid;
         private final BlockingQueue<byte[]> in = new LinkedBlockingQueue<>();
         /** Bytes in {@link #in}, at most {@link #STREAM_QUEUE}. */
@@ -935,10 +1013,46 @@ final class RelayClient {
         private final byte[] end = new byte[0];
         /** The local port in {@link #sources}, 0 for none. */
         volatile int source;
+        /** Bytes of the gateway's data that arrived, and what the last ack said. */
+        final AtomicLong got = new AtomicLong();
+        volatile long ackSent;
+        /** Under {@link #out}: data sent and not yet acknowledged, from byte keepFrom on. */
+        final ArrayDeque<byte[]> keep = new ArrayDeque<>();
+        long keepFrom;
 
-        Stream(Tunnel tunnel, int sid) {
-            this.tunnel = tunnel;
+        Stream(int sid) {
             this.sid = sid;
+        }
+
+        /** Forgets the kept bytes before byte n; returns how many. Under {@link #out}. */
+        long trim(long n) {
+            long freed = 0;
+            while (!keep.isEmpty()) {
+                byte[] k = keep.peekFirst();
+                long end = keepFrom + k.length;
+                if (end <= n) {
+                    keep.pollFirst();
+                    keepFrom = end;
+                    freed += k.length;
+                    continue;
+                }
+                if (n > keepFrom) {
+                    int cut = (int) (n - keepFrom);
+                    keep.pollFirst();
+                    keep.addFirst(Arrays.copyOfRange(k, cut, k.length));
+                    keepFrom = n;
+                    freed += cut;
+                }
+                break;
+            }
+            return freed;
+        }
+
+        /** The gateway's ack: what it got is no longer kept. */
+        void acked(long n) {
+            synchronized (out) {
+                retained -= trim(n);
+            }
         }
 
         /**
@@ -996,8 +1110,7 @@ final class RelayClient {
             byte[] buf = new byte[CHUNK];
             try {
                 InputStream input = c.getInputStream();
-                for (int n; (n = input.read(buf)) >= 0; )
-                    if (n > 0) tunnel.send(DATA, sid, buf, 0, n);
+                for (int n; (n = input.read(buf)) >= 0; ) if (n > 0) sendData(this, buf, n);
             } catch (Exception ignored) {
             }
             drop(true);
@@ -1006,13 +1119,17 @@ final class RelayClient {
         /** Ends the stream once; tell sends the close to the other side. */
         void drop(boolean tell) {
             if (!done.compareAndSet(false, true)) return;
-            tunnel.streams.remove(sid);
+            streams.remove(sid, this);
             if (source != 0) sources.remove(source);
             opened.complete(false);
             closeSocket();
             in.clear();
             in.offer(end);
-            if (tell && !peerClosed) tunnel.sendQuiet(CLOSE, sid, new byte[0]);
+            synchronized (out) {
+                retained -= trim(Long.MAX_VALUE);
+            }
+            Tunnel t = current;
+            if (tell && !peerClosed && t != null) t.sendQuiet(CLOSE, sid, new byte[0]);
         }
 
         private void closeSocket() {
@@ -1023,6 +1140,81 @@ final class RelayClient {
                 } catch (IOException ignored) {
                 }
         }
+    }
+
+    // ---------------------------------------------------------------- resuming
+
+    /**
+     * Sends a stream's bytes. They are kept until the gateway acknowledges them, also while there
+     * is no tunnel; an IOException means only that the stream may keep no more.
+     */
+    private void sendData(Stream s, byte[] b, int n) throws IOException {
+        synchronized (out) {
+            // A stream drop ended keeps nothing: drop gave back what it kept (it marks the
+            // stream done before it takes the lock), and its close went out first.
+            if (s.done.get()) return;
+            if (retained + n > RETAIN) throw new IOException("too much unacknowledged data");
+            s.keep.addLast(Arrays.copyOf(b, n));
+            retained += n;
+            Tunnel t = current;
+            if (t == null || !t.up || t.closed.getCount() == 0) return;
+            try {
+                t.send(DATA, s.sid, b, 0, n);
+            } catch (IOException ignored) {
+                // The tunnel is lost: the bytes go again in the next one.
+            }
+        }
+    }
+
+    /**
+     * The gateway's welcome: a resumed tunnel takes over the streams the gateway still has and
+     * sends again what it did not get, before any new data; any other drops the streams of one
+     * that broke.
+     */
+    private void welcomed(Tunnel t, JSONObject m) {
+        synchronized (out) {
+            JSONObject got = m.optBoolean("resumed") ? m.optJSONObject("got") : null;
+            t.resumed = got != null;
+            int carried = 0;
+            for (Stream s : streams.values()) {
+                String k = String.valueOf(s.sid);
+                if (got == null || !got.has(k)) {
+                    s.drop(false);
+                    continue;
+                }
+                retained -= s.trim(got.optLong(k));
+                s.ackSent = s.got.get();
+                for (byte[] b : s.keep) t.sendQuiet(DATA, s.sid, b);
+                carried++;
+            }
+            if (t.resumed) log.accept("relay: tunnel resumed, " + carried + " streams carried over");
+            String secret = m.optString("session");
+            resumeSecret = secret.isEmpty() ? null : secret;
+            lostAt = 0;
+            t.up = true;
+        }
+    }
+
+    /** Tells the gateway how much of a stream arrived. */
+    private void ack(Stream s) {
+        Tunnel t = current;
+        if (t == null || !t.up) return;
+        long n = s.got.get();
+        t.sendQuiet(ACK, s.sid, ByteBuffer.allocate(8).putLong(n).array());
+        s.ackSent = n;
+    }
+
+    /** The streams of a tunnel that broke and was not resumed in time go. */
+    private void forgetLost() {
+        long at = lostAt;
+        if (at != 0 && System.currentTimeMillis() - at >= RESUME_MS) dropAll("not resumed in time");
+    }
+
+    private void dropAll(String why) {
+        lostAt = 0;
+        if (why != null && !streams.isEmpty())
+            log.accept("relay: " + streams.size() + " streams closed, " + why);
+        for (Stream s : streams.values()) s.drop(false);
     }
 
     // ---------------------------------------------------------------- SOCKS
