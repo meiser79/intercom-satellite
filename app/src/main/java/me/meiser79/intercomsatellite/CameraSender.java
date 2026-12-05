@@ -108,6 +108,7 @@ final class CameraSender {
     private volatile int width, height;
     private long lastEncodedNs;
     private Object preview;
+    private boolean stretched;
     private final String cameraId;
     private boolean stopped;
 
@@ -144,12 +145,17 @@ final class CameraSender {
     /**
      * The self view, a SurfaceTexture or a Surface, or null when it is not on screen. Returns once
      * the camera no longer draws into the previous one, so its owner can release it right after.
+     * A stretched view, the phone app's, gets the whole picture upright in the phone's natural
+     * orientation, squeezed into its buffer: the phone app sizes that buffer from {@link
+     * PhoneVideo}'s landscape camera size, stretches it back to the picture's shape on screen and
+     * turns it with the phone itself.
      */
-    void preview(Object next) {
+    void preview(Object next, boolean stretched) {
         CountDownLatch done = new CountDownLatch(1);
         gl.post(
                 () -> {
                     try {
+                        this.stretched = stretched;
                         if (stopped || next == preview) return;
                         releasePreview();
                         preview = next;
@@ -587,7 +593,15 @@ final class CameraSender {
         if (encoderSurface != EGL14.EGL_NO_SURFACE && now - lastEncodedNs >= interval * 8 / 10) {
             lastEncodedNs = now;
             // Others see the picture as it is, not mirrored like the self view.
-            render(encoderSurface, width, height, contentWidth, contentHeight, front, true);
+            render(
+                    encoderSurface,
+                    width,
+                    height,
+                    contentWidth,
+                    contentHeight,
+                    rotation,
+                    front,
+                    true);
             EGLExt.eglPresentationTimeANDROID(display, encoderSurface, now);
             EGL14.eglSwapBuffers(display, encoderSurface);
         }
@@ -600,8 +614,9 @@ final class CameraSender {
                         previewSurface,
                         previewSize[0],
                         previewSize[1],
-                        contentWidth,
-                        contentHeight,
+                        stretched ? previewSize[0] : contentWidth,
+                        stretched ? previewSize[1] : contentHeight,
+                        stretched ? 0 : rotation,
                         false,
                         true);
                 EGL14.eglSwapBuffers(display, previewSurface);
@@ -615,6 +630,7 @@ final class CameraSender {
             int h,
             int contentWidth,
             int contentHeight,
+            int turn,
             boolean flip,
             boolean crop) {
         if (!EGL14.eglMakeCurrent(display, target, target, eglContext)) return;
@@ -626,7 +642,7 @@ final class CameraSender {
         Matrix.setIdentityM(mvp, 0);
         Matrix.scaleM(mvp, 0, sx, sy, 1);
         if (flip) Matrix.scaleM(mvp, 0, -1, 1, 1);
-        Matrix.rotateM(mvp, 0, rotation, 0, 0, 1);
+        Matrix.rotateM(mvp, 0, turn, 0, 0, 1);
         GLES20.glClearColor(0, 0, 0, 1);
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
         GLES20.glUseProgram(program);

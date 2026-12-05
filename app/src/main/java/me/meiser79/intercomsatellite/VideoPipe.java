@@ -94,7 +94,7 @@ class VideoPipe {
                                 sink.failed(message);
                             }
                         });
-        if (selfWindow != null) camera.preview(selfWindow);
+        if (selfWindow != null) camera.preview(selfWindow, selfWindow == selfWindows[PHONE]);
     }
 
     void stopCamera() {
@@ -229,7 +229,7 @@ class VideoPipe {
             selfWindow = next;
             current = camera;
         }
-        if (current != null) current.preview(next);
+        if (current != null) current.preview(next, next != null && next == selfWindows[PHONE]);
     }
 
     /** The display rotation in degrees. */
