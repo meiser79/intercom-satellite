@@ -7,7 +7,8 @@ package me.meiser79.intercomsatellite;
 final class RoomIcons {
     static final String[] NAMES = {
         "home", "living", "kitchen", "dining", "bedroom", "kids",
-        "office", "bath", "entrance", "garage", "garden", "stairs"
+        "office", "bath", "entrance", "garage", "garden", "stairs",
+        "phone", "tablet", "computer"
     };
     private static final int[] DRAWABLES = {
         R.drawable.ic_room_home,
@@ -21,7 +22,10 @@ final class RoomIcons {
         R.drawable.ic_room_entrance,
         R.drawable.ic_room_garage,
         R.drawable.ic_room_garden,
-        R.drawable.ic_room_stairs
+        R.drawable.ic_room_stairs,
+        R.drawable.ic_room_phone,
+        R.drawable.ic_room_tablet,
+        R.drawable.ic_room_computer
     };
     private static final int[] LABELS = {
         R.string.room_icon_home,
@@ -35,7 +39,10 @@ final class RoomIcons {
         R.string.room_icon_entrance,
         R.string.room_icon_garage,
         R.string.room_icon_garden,
-        R.string.room_icon_stairs
+        R.string.room_icon_stairs,
+        R.string.room_icon_phone,
+        R.string.room_icon_tablet,
+        R.string.room_icon_computer
     };
 
     private RoomIcons() {}
