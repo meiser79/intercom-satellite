@@ -155,7 +155,7 @@ final class PhoneIntegration {
                         e.video.cameraAllowed()
                                 ? Connection.CAPABILITY_SUPPORTS_VT_LOCAL_BIDIRECTIONAL
                                 : Connection.CAPABILITY_SUPPORTS_VT_LOCAL_RX;
-                connection.video(new PhoneVideo(e), offeredVideo(e));
+                connection.video(new PhoneVideo(service, e), offeredVideo(e));
             }
             connection.setConnectionCapabilities(capabilities);
             connection.setInitialized();
