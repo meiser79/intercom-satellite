@@ -219,10 +219,15 @@ final class Config {
         return next;
     }
 
+    /** Whether a call from this kiosk is refused, and what that kiosk is told in the identity. */
     boolean blocks(String id) {
         return dnd() || androidDnd() || (quiet() && !exceptions().contains(id));
     }
 
+    /**
+     * Do not disturb for an asker the phone does not know: in quiet hours only when they let no
+     * kiosk through.
+     */
     boolean advertisedDnd() {
         return dnd() || androidDnd() || (quiet() && exceptions().isEmpty());
     }

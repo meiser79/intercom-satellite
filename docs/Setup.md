@@ -12,11 +12,11 @@
 
 6. For a home-screen widget, first connect a kiosk in the app. Then add the **Kiosk widget** and pick its kiosk. **Call** or **Video** opens the app, rechecks the kiosk and calls it; the video button shows only for kiosks that support video. A badge on the room icon shows whether the kiosk is online, on Do not disturb or offline, in the app's kiosk list as well; kiosks are checked every 20 seconds, so a change can take that long to show. The **Announcement** widget starts an announcement to all kiosks or a room group.
 
-7. Optional settings: reception after restart, quiet hours with weekdays and exceptions, following Android's Do not disturb, a ringtone, light/dark/system theme. The app follows the wallpaper-based Material You colors of your device. Open the call history from the top bar of the home screen. Change a kiosk's name, symbol, ringtone and favorite status through the options button on its card (**Edit**). Ringtones only apply while calls ring in the app, not in the phone app.
+7. Optional settings: reception after restart, quiet hours with weekdays and exceptions (during quiet hours the excepted kiosks show the phone as ready, the others as Do not disturb), following Android's Do not disturb, a ringtone, light/dark/system theme. The app follows the wallpaper-based Material You colors of your device. Open the call history from the top bar of the home screen. Change a kiosk's name, symbol, ringtone and favorite status through the options button on its card (**Edit**). Ringtones only apply while calls ring in the app, not in the phone app.
 
 8. In **Settings**, switch **Receive announcements** off to refuse announcements. Individual calls can still ring; quiet hours and **Do not disturb** apply in addition.
 
-9. **Do not disturb for …** on the home screen offers 30 minutes, two hours, until 07:00 tomorrow, or no end. The end time survives a restart. Turning it off ends the timer immediately. When it expires, your scheduled quiet hours stay active; the status notification updates within five seconds while reception is running.
+9. **Do not disturb for …** on the home screen offers 30 minutes, two hours, until 07:00 tomorrow, or no end. The end time survives a restart. Turning it off ends the timer immediately. When it expires, your scheduled quiet hours stay active; the status notification follows while reception is running, with the screen off when it turns on.
 
 ## Calls away from home
 

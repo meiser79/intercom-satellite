@@ -24,7 +24,7 @@ public class AnnouncementTest {
 
     IntercomServer.Listener kiosk(String status, boolean acceptsAudio) {
         return new IntercomServer.Listener() {
-            public JSONObject identity() {
+            public JSONObject identity(String host, int port) {
                 return Wire.obj("id", status);
             }
 

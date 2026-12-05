@@ -25,7 +25,7 @@ public class PeerCleanupTest {
                 new IntercomServer(
                         0,
                         new IntercomServer.Listener() {
-                            public JSONObject identity() {
+                            public JSONObject identity(String host, int port) {
                                 return Wire.obj(
                                         "id", "kiosk", "name", "Kitchen", "enabled", true,
                                         "key", Wire.fingerprint("shared"));

@@ -54,9 +54,9 @@ public class EngineVideoTest {
 
     @Test
     public void identityAdvertisesVideoCalls() throws Exception {
-        assertTrue(engine.identity().getBoolean("video"));
+        assertTrue(engine.identity("", 0).getBoolean("video"));
         when(config.video()).thenReturn(false);
-        assertFalse(engine.identity().getBoolean("video"));
+        assertFalse(engine.identity("", 0).getBoolean("video"));
     }
 
     @Test
@@ -238,7 +238,7 @@ public class EngineVideoTest {
                 new IntercomServer(
                         0,
                         new IntercomServer.Listener() {
-                            public JSONObject identity() {
+                            public JSONObject identity(String host, int port) {
                                 return Wire.obj("id", "kiosk");
                             }
 

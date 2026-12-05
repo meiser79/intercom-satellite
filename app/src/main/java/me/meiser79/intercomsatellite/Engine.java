@@ -214,7 +214,16 @@ final class Engine implements IntercomServer.Listener {
         return config.tls() ? 2325 : 2324;
     }
 
-    public JSONObject identity() {
+    /**
+     * This phone as the asking kiosk should see it: in quiet hours that let some kiosks through,
+     * those see it ready and the others in do not disturb, as their calls would be answered. A
+     * kiosk is known by its address on the network, or through the relay by what the gateway
+     * says of the connection; an unknown asker sees do not disturb unless the quiet hours let
+     * every kiosk through.
+     */
+    @Override
+    public JSONObject identity(String host, int port) {
+        String kiosk = kioskAt(host, port);
         return Wire.obj(
                 "id",
                 config.id(),
@@ -227,11 +236,23 @@ final class Engine implements IntercomServer.Listener {
                 "key",
                 Wire.fingerprint(config.key()),
                 "dnd",
-                config.advertisedDnd(),
+                kiosk.isEmpty() ? config.advertisedDnd() : config.blocks(kiosk),
                 "video",
                 videoEnabled(),
                 "endpoint",
                 Wire.obj("port", relayPort() > 0 ? relayPort() : port(), "tls", config.tls()));
+    }
+
+    /** The id of the kiosk at this address, through the relay by its port; empty when unknown. */
+    String kioskAt(String host, int port) {
+        if (host == null || host.isEmpty()) return "";
+        if (loopback(host)) {
+            RelayClient r = relay;
+            host = r == null ? "" : r.sourceOf(port);
+            if (host.isEmpty()) return "";
+        }
+        for (Peer p : peers.values()) if (host.equals(p.host) && !p.id.isEmpty()) return p.id;
+        return "";
     }
 
     /** The port the gateway announces this phone at while the tunnel is up, else 0. */
