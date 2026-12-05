@@ -140,6 +140,11 @@ final class RelayClient {
     private volatile Problem problem = Problem.NONE;
     private volatile String detail = "";
     private volatile Tunnel current;
+    /**
+     * Where the gateway's streams come from, by the local port of their connection to the app's
+     * server: the kiosk's IP address, as the gateway's open names it.
+     */
+    private final Map<Integer, String> sources = new ConcurrentHashMap<>();
     private Thread loop;
     private ServerSocket socks;
     private HaSocket ha;
@@ -305,6 +310,15 @@ final class RelayClient {
     JSONArray kiosks() {
         Tunnel t = current;
         return t == null || state != State.CONNECTED ? new JSONArray() : t.kiosks;
+    }
+
+    /**
+     * The kiosk a connection to the app's server comes from through the tunnel, by that
+     * connection's port on 127.0.0.1; empty for a connection that is not the gateway's.
+     */
+    String sourceOf(int port) {
+        String s = sources.get(port);
+        return s == null ? "" : s;
     }
 
     /** The local SOCKS proxy into the tunnel while it is up, else null. */
@@ -639,7 +653,7 @@ final class RelayClient {
             Stream s = streams.get(sid);
             switch (type) {
                 case OPEN:
-                    incoming(sid);
+                    incoming(sid, new String(payload, StandardCharsets.UTF_8));
                     break;
                 case OPENED:
                     if (s != null) s.opened.complete(true);
@@ -680,7 +694,8 @@ final class RelayClient {
         }
 
         /** A kiosk connects to this phone: the stream goes to the app's own server. */
-        private void incoming(int sid) {
+        /** @param from the kiosk's address, as the gateway names it */
+        private void incoming(int sid, String from) {
             if (sid % 2 != 0 || streams.containsKey(sid) || streams.size() >= MAX_STREAMS) {
                 sendQuiet(CLOSE, sid, new byte[0]);
                 return;
@@ -693,6 +708,10 @@ final class RelayClient {
                             Socket c = new Socket();
                             try {
                                 c.connect(new InetSocketAddress("127.0.0.1", localPort), 3000);
+                                // Known before the kiosk's request can arrive, which waits for
+                                // the opened.
+                                s.source = c.getLocalPort();
+                                sources.put(s.source, from);
                                 send(OPENED, sid, new byte[0], 0, 0);
                             } catch (Exception e) {
                                 try {
@@ -766,6 +785,8 @@ final class RelayClient {
         private volatile Socket socket;
         private volatile boolean peerClosed;
         private final byte[] end = new byte[0];
+        /** The local port in {@link #sources}, 0 for none. */
+        volatile int source;
 
         Stream(Tunnel tunnel, int sid) {
             this.tunnel = tunnel;
@@ -831,6 +852,7 @@ final class RelayClient {
         void drop(boolean tell) {
             if (!done.compareAndSet(false, true)) return;
             tunnel.streams.remove(sid);
+            if (source != 0) sources.remove(source);
             opened.complete(false);
             closeSocket();
             in.clear();

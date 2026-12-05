@@ -20,6 +20,7 @@ public class ServerTest {
     Wire phone = new Wire("shared-key"), kiosk = new Wire("shared-key");
     volatile String active = "", receivedAction = "";
     volatile boolean attached;
+    volatile int identityPort;
 
     @Before
     public void start() throws Exception {
@@ -28,7 +29,8 @@ public class ServerTest {
                 new IntercomServer(
                         0,
                         new IntercomServer.Listener() {
-                            public JSONObject identity() {
+                            public JSONObject identity(String host, int port) {
+                                identityPort = port;
                                 return Wire.obj(
                                         "id",
                                         "phone",
@@ -131,6 +133,18 @@ public class ServerTest {
                 client.newCall(new Request.Builder().url(url("/api/intercom/identity")).build())
                         .execute()) {
             assertEquals(429, r.code());
+        }
+    }
+
+    /** The identity learns the asker's port, which tells streams through the relay apart. */
+    @Test
+    public void identityKnowsTheAskersPort() throws Exception {
+        try (java.net.Socket s = new java.net.Socket("127.0.0.1", server.getListeningPort())) {
+            s.getOutputStream()
+                    .write("GET /api/intercom/identity HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
+                            .getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+            assertTrue(new String(s.getInputStream().readAllBytes()).startsWith("HTTP/1.1 200"));
+            assertEquals(s.getLocalPort(), identityPort);
         }
     }
 
@@ -253,7 +267,7 @@ public class ServerTest {
                 new IntercomServer(
                         0,
                         new IntercomServer.Listener() {
-                            public JSONObject identity() {
+                            public JSONObject identity(String host, int port) {
                                 return Wire.obj("enabled", true);
                             }
 

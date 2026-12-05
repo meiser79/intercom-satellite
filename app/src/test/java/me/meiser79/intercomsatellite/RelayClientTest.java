@@ -54,6 +54,8 @@ public class RelayClientTest {
     private final java.util.List<String> commands = new java.util.concurrent.CopyOnWriteArrayList<>();
     private RelayClient client;
     private ServerSocket appServer;
+    /** The ports the app's server saw connections come from. */
+    private final BlockingQueue<Integer> accepted = new LinkedBlockingQueue<>();
 
     @Before
     public void setUp() throws IOException {
@@ -78,6 +80,7 @@ public class RelayClientTest {
                             while (!appServer.isClosed()) {
                                 try {
                                     Socket c = appServer.accept();
+                                    accepted.offer(c.getPort());
                                     new Thread(() -> echo(c)).start();
                                 } catch (IOException e) {
                                     return;
@@ -242,6 +245,24 @@ public class RelayClientTest {
         }
         assertEquals("GET /api/intercom/identity", got.toString());
         send(RelayClient.CLOSE, 2, "");
+    }
+
+    /**
+     * The gateway names the kiosk behind its stream; the phone knows it by the port its own
+     * connection comes from, until the stream ends.
+     */
+    @Test
+    public void knowsWhichKioskAStreamComesFrom() throws Exception {
+        RelayClient c = start(HA_TOKEN, KEY);
+        await(() -> c.state() == RelayClient.State.CONNECTED, "the tunnel");
+        send(RelayClient.OPEN, 2, "10.0.0.5");
+        assertEquals(RelayClient.OPENED, next()[0]);
+        Integer port = accepted.poll(5, TimeUnit.SECONDS);
+        assertNotNull(port);
+        assertEquals("10.0.0.5", c.sourceOf(port));
+        send(RelayClient.CLOSE, 2, "");
+        await(() -> c.sourceOf(port).isEmpty(), "the stream to be forgotten");
+        assertEquals("", c.sourceOf(1));
     }
 
     /** The phone calling a kiosk: an HTTP request through the SOCKS proxy goes into the tunnel. */

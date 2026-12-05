@@ -14,7 +14,11 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 final class IntercomServer extends NanoWSD {
     interface Listener {
-        JSONObject identity();
+        /**
+         * The identity as the asker should see it, by its address and port, the port telling
+         * connections through the relay apart.
+         */
+        JSONObject identity(String host, int port);
 
         JSONObject incoming(JSONObject body, String token, String host);
 
@@ -66,6 +70,8 @@ final class IntercomServer extends NanoWSD {
      * when the gateway announces the phone; one per second would leave all but one checking.
      */
     volatile boolean relayed;
+    /** The port the request on this thread comes from; NanoHTTPD serves a connection on one. */
+    private static final ThreadLocal<Integer> remotePort = ThreadLocal.withInitial(() -> 0);
 
     IntercomServer(int port, Listener listener, boolean secure, boolean requireTls) {
         super(port);
@@ -93,12 +99,28 @@ final class IntercomServer extends NanoWSD {
     }
 
     @Override
+    protected ClientHandler createClientHandler(java.net.Socket socket, java.io.InputStream in) {
+        return new ClientHandler(in, socket) {
+            @Override
+            public void run() {
+                remotePort.set(socket.getPort());
+                try {
+                    super.run();
+                } finally {
+                    remotePort.remove();
+                }
+            }
+        };
+    }
+
+    @Override
     public Response serve(IHTTPSession s) {
         String path = s.getUri();
         if (path.equals("/api/intercom/identity") && s.getMethod() == Method.GET) {
             // The relay hands every stream to 127.0.0.1.
-            if (relayed && "127.0.0.1".equals(s.getRemoteIpAddress()))
-                return json(200, listener.identity());
+            String host = s.getRemoteIpAddress();
+            if (relayed && "127.0.0.1".equals(host))
+                return json(200, listener.identity(host, remotePort.get()));
             synchronized (identityTimes) {
                 long now = System.currentTimeMillis();
                 identityTimes.entrySet().removeIf(e -> e.getValue() < now - 1000);
@@ -107,7 +129,7 @@ final class IntercomServer extends NanoWSD {
                 if (identityTimes.size() > 512) return json(503, Wire.obj("error", "busy"));
                 identityTimes.put(s.getRemoteIpAddress(), now);
             }
-            return json(200, listener.identity());
+            return json(200, listener.identity(host, remotePort.get()));
         }
         if (requireTls && !secure) return json(426, Wire.obj("status", "tls"));
         if (path.startsWith(AUDIO_PREFIX)) {
