@@ -71,6 +71,9 @@
     <string name="room_icon_garage">Garage</string>
     <string name="room_icon_garden">Garden</string>
     <string name="room_icon_stairs">Stairs</string>
+    <string name="room_icon_phone">Mobile phone</string>
+    <string name="room_icon_tablet">Tablet</string>
+    <string name="room_icon_computer">Computer</string>
     <string name="announce_to">Announce to …</string>
     <string name="announce_all">All available kiosks</string>
     <string name="announce_select">Select kiosks</string>
