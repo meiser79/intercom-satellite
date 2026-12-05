@@ -101,4 +101,30 @@ public class PeerCleanupTest {
         assertTrue(engine.peers.containsKey(recent.addressKey()));
         assertTrue(engine.peers.containsKey(added.addressKey()));
     }
+
+    /**
+     * A kiosk asked twice within a second answers 429: it stays as it was, not unreachable, and
+     * is asked again a moment later.
+     */
+    @Test
+    public void aKioskAskedTooOftenIsAskedAgain() throws Exception {
+        Peer p = peer(kiosk.getListeningPort(), "", false, System.currentTimeMillis());
+        engine.probe(p);
+        assertTrue(p.ready);
+        p.checked = 0;
+        engine.probe(p); // within the kiosk's second
+        assertTrue("a 429 took the kiosk offline", p.ready);
+        assertEquals(Peer.Status.READY, p.status);
+        long asked = p.checked;
+        long deadline = System.currentTimeMillis() + Engine.BUSY_RETRY_MS + 3000;
+        while (p.checked == asked && System.currentTimeMillis() < deadline) Thread.sleep(50);
+        assertNotEquals("not asked again", asked, p.checked);
+        while (System.currentTimeMillis() < deadline) {
+            synchronized (p) {
+                if (p.status == Peer.Status.READY && p.ready) return;
+            }
+            Thread.sleep(50);
+        }
+        fail("status after asking again: " + p.status);
+    }
 }

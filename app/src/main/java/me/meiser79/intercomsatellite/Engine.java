@@ -498,10 +498,25 @@ final class Engine implements IntercomServer.Listener {
         if (on) refresh();
     }
 
+    /** A kiosk asked too often answers 429: it is there, the check comes again shortly. */
+    static final class Busy extends Exception {
+        Busy() {
+            super("HTTP 429");
+        }
+    }
+
+    /** How long a kiosk that answered 429 is given before its check comes again. */
+    static final long BUSY_RETRY_MS = 1_200;
+
     void probe(Peer p) {
+        probe(p, false);
+    }
+
+    private void probe(Peer p, boolean again) {
         if (p == null || !running) return;
+        boolean busy = false, keep = false;
         synchronized (p) {
-            if (System.currentTimeMillis() - p.checked < 1500) return;
+            if (!again && System.currentTimeMillis() - p.checked < 1500) return;
             p.checked = System.currentTimeMillis();
             // Ready stays as it was while the check runs, so the list doesn't flicker offline.
             boolean ready = false;
@@ -539,14 +554,31 @@ final class Engine implements IntercomServer.Listener {
                     // Widgets show the kiosk's name and, if it does video, a video button.
                     if (config.remember(p) && context != null) KioskWidget.refreshAll(context);
                 }
+            } catch (Busy b) {
+                // Kiosks answer one identity request a second from an address: another check
+                // was just before this one. The kiosk keeps what it showed and is asked once
+                // more after a moment; after a second 429 the next regular check tells.
+                keep = true;
+                busy = !again;
             } catch (Exception e) {
                 p.status = Peer.Status.UNREACHABLE;
                 // mDNS brings it back once it announces itself again.
                 if (!p.manual && !p.viaRelay && System.currentTimeMillis() - p.seen > STALE_MS)
                     peers.remove(p.addressKey(), p);
             } finally {
-                p.ready = ready;
+                if (!keep) p.ready = ready;
             }
+        }
+        if (busy) {
+            try {
+                timer.schedule(
+                        () -> io.execute(() -> probe(p, true)),
+                        BUSY_RETRY_MS,
+                        TimeUnit.MILLISECONDS);
+            } catch (RejectedExecutionException ignored) {
+                // Stopping.
+            }
+            return;
         }
         updateRelayMode();
         changed();
@@ -652,6 +684,7 @@ final class Engine implements IntercomServer.Listener {
         OkHttpClient client = tls.client(p, admin);
         try (Response r =
                 client.newCall(new Request.Builder().url(p.base(admin) + path).build()).execute()) {
+            if (r.code() == 429) throw new Busy();
             if (r.code() != 200) throw new Exception("HTTP " + r.code());
             return new JSONObject(r.body().string());
         } finally {
