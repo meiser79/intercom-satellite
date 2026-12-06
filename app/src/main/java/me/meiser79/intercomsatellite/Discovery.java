@@ -32,6 +32,8 @@ final class Discovery {
         info.setAttribute("name", engine.config.name());
         info.setAttribute("version", engine.appVersion);
         info.setAttribute("port", "2324");
+        // Whether calls to this intercom use TLS: the gateway names the matching port to it.
+        info.setAttribute("tls", engine.config.tls() ? "1" : "0");
         registration =
                 new NsdManager.RegistrationListener() {
                     public void onRegistrationFailed(NsdServiceInfo i, int e) {
