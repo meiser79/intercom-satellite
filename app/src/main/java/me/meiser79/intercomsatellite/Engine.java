@@ -43,6 +43,15 @@ final class Engine implements IntercomServer.Listener {
     volatile boolean peerVideo, cameraOn, farCamera;
     /** When the last video frame arrived, to tell a stalled picture from a slow one. */
     volatile long lastFarFrame;
+    /**
+     * Whether the kiosk of the call takes it back after the phone's network changed: the phone
+     * then sends resume from its new path and opens the call's sockets again.
+     */
+    volatile boolean resumable;
+    /** Whether the voice link of the call is gone and the phone is bringing it back. */
+    volatile boolean reconnecting;
+    /** The call whose resume is under way, so only one runs at a time. */
+    private String resuming = "";
     private volatile VideoLink videoLink;
     private ScheduledFuture<?> videoRetry;
     volatile long since;
@@ -276,7 +285,9 @@ final class Engine implements IntercomServer.Listener {
                 "version",
                 appVersion,
                 "tls",
-                config.tls());
+                config.tls(),
+                "reconnects",
+                target != null && target.resume);
     }
 
     void found(Peer p) {
@@ -387,8 +398,15 @@ final class Engine implements IntercomServer.Listener {
      * reconnects after {@link #SETTLE_MS}.
      */
     void networkChanged() {
+        networkChanged(System.currentTimeMillis());
+    }
+
+    /** @param at when the network changed; a change caught up after a call keeps its time */
+    private void networkChanged(long at) {
         if (!running) return;
         try {
+            // After the check below, which shows the kiosks at home unreachable on mobile data.
+            timer.execute(() -> timer.execute(this::moveCall));
             ScheduledFuture<?> before = reconnectLater;
             if (before != null) before.cancel(false);
             reconnectLater =
@@ -398,8 +416,13 @@ final class Engine implements IntercomServer.Listener {
                                 if (r == null) return;
                                 // A call keeps its path, e.g. the tunnel over mobile data, which
                                 // Android keeps up next to the Wi-Fi; after it, all is caught up.
-                                if (active()) heldNetwork = true;
-                                else r.reconnect();
+                                if (active()) {
+                                    heldNetwork = true;
+                                    heldNetworkAt = at;
+                                }
+                                // A tunnel opened since, e.g. for a call that moved into it,
+                                // runs on the new network already.
+                                else if (!r.upSince(at)) r.reconnect();
                             },
                             SETTLE_MS,
                             TimeUnit.MILLISECONDS);
@@ -445,6 +468,9 @@ final class Engine implements IntercomServer.Listener {
      */
     private volatile boolean heldNetwork, heldPause;
 
+    /** When the change of network the call held happened. */
+    private volatile long heldNetworkAt;
+
     /** How long after the end of a call what waited for it is done: the hangup goes first. */
     static final long AFTER_CALL_MS = 2_000;
 
@@ -457,7 +483,7 @@ final class Engine implements IntercomServer.Listener {
                     () -> {
                         if (active()) return; // the next call holds it again
                         heldNetwork = heldPause = false;
-                        if (network) networkChanged();
+                        if (network) networkChanged(heldNetworkAt);
                         else updateRelayMode();
                     },
                     AFTER_CALL_MS,
@@ -530,6 +556,7 @@ final class Engine implements IntercomServer.Listener {
                 p.name = j.optString("name", "");
                 p.version = j.optString("version");
                 p.video = j.optBoolean("video");
+                p.resume = j.optBoolean("resume");
                 if (config.id().equals(p.id)) {
                     peers.remove(p.addressKey());
                     return;
@@ -694,6 +721,15 @@ final class Engine implements IntercomServer.Listener {
     }
 
     private JSONObject post(Peer p, String path, JSONObject body, String id) throws Exception {
+        String[] answer = request(p, path, body, id);
+        int code = Integer.parseInt(answer[0]);
+        if (code == 403) return Wire.obj("status", "key");
+        if (code < 200 || code > 299) throw new IOException("HTTP " + code);
+        return new JSONObject(answer[1]);
+    }
+
+    /** Posts to a kiosk with a token for the call; returns the HTTP code and the body. */
+    private String[] request(Peer p, String path, JSONObject body, String id) throws Exception {
         if (p.tls != config.tls()) throw new Exception("TLS setting mismatch");
         OkHttpClient client = tls.client(p, false);
         try (Response r =
@@ -711,9 +747,7 @@ final class Engine implements IntercomServer.Listener {
                                         .build())
                         .execute()) {
             diagnostics.event("Call request answered (HTTP " + r.code() + ")");
-            if (r.code() == 403) return Wire.obj("status", "key");
-            if (!r.isSuccessful()) throw new IOException("HTTP " + r.code());
-            return new JSONObject(r.body().string());
+            return new String[] {String.valueOf(r.code()), r.body().string()};
         } finally {
             client.connectionPool().evictAll();
             client.dispatcher().executorService().shutdown();
@@ -743,6 +777,7 @@ final class Engine implements IntercomServer.Listener {
         diagnostics.event("Outgoing call");
         callId = UUID.randomUUID().toString();
         peer = target;
+        resumable = target.resume;
         outgoing = true;
         broadcast = false;
         since = 0;
@@ -827,6 +862,7 @@ final class Engine implements IntercomServer.Listener {
         diagnostics.event("Announcement to " + targets.size() + " kiosks");
         callId = UUID.randomUUID().toString();
         peer = null;
+        resumable = false;
         outgoing = true;
         broadcast = true;
         since = 0;
@@ -1073,6 +1109,9 @@ final class Engine implements IntercomServer.Listener {
         callId = id;
         outgoing = false;
         broadcast = kind.equals("broadcast");
+        // A kiosk that takes resume reports it in its identity; the gateway, whose bridges call
+        // from no listed peer, says it in the call.
+        resumable = !broadcast && (takesResume(incoming.id) || from.optBoolean("resume"));
         handsFree = false;
         sending = false;
         speaker = broadcast && !audio.headsetConnected();
@@ -1102,7 +1141,20 @@ final class Engine implements IntercomServer.Listener {
                         });
         }
         changed();
-        return Wire.obj("status", broadcast ? "listening" : "ringing", "video", videoEnabled());
+        return Wire.obj(
+                "status",
+                broadcast ? "listening" : "ringing",
+                "video",
+                videoEnabled(),
+                "reconnects",
+                resumable);
+    }
+
+    /** Whether the kiosk with this id said it takes resume, as its last check showed. */
+    private boolean takesResume(String id) {
+        if (id.isEmpty()) return false;
+        for (Peer p : peers.values()) if (id.equals(p.id) && p.resume) return true;
+        return false;
     }
 
     synchronized void answer() {
@@ -1208,6 +1260,9 @@ final class Engine implements IntercomServer.Listener {
         try {
             diagnostics.event("Opening audio WebSocket");
             OkHttpClient client = tls.client(p, false);
+            // The kiosk pings such a call every 5 seconds; the phone notices a dead link as soon.
+            if (resumable) client = client.newBuilder().pingInterval(5, TimeUnit.SECONDS).build();
+            OkHttpClient used = client;
             Request request =
                     new Request.Builder()
                             .url(
@@ -1218,7 +1273,7 @@ final class Engine implements IntercomServer.Listener {
                                             + URLEncoder.encode(
                                                     wire.token(id, config.id()), "UTF-8"))
                             .build();
-            client.newWebSocket(
+            used.newWebSocket(
                     request,
                     new WebSocketListener() {
                         IntercomServer.Link wrapped;
@@ -1241,8 +1296,8 @@ final class Engine implements IntercomServer.Listener {
 
                                         public void close() {
                                             s.close(1000, "ended");
-                                            client.dispatcher().executorService().shutdown();
-                                            client.connectionPool().evictAll();
+                                            used.dispatcher().executorService().shutdown();
+                                            used.connectionPool().evictAll();
                                         }
 
                                         public void ping() {}
@@ -1267,20 +1322,22 @@ final class Engine implements IntercomServer.Listener {
 
                         public void onClosed(WebSocket s, int code, String reason) {
                             disconnected(id, wrapped);
-                            client.dispatcher().executorService().shutdown();
-                            client.connectionPool().evictAll();
+                            used.dispatcher().executorService().shutdown();
+                            used.connectionPool().evictAll();
                         }
 
                         public void onFailure(WebSocket s, Throwable t, Response r) {
                             diagnostics.error(
                                     "Audio WebSocket" + (r == null ? "" : " HTTP " + r.code()), t);
-                            endIf(
-                                    id,
-                                    msg.get(R.string.err_audio_interrupted)
-                                            + (r == null ? "" : " (HTTP " + r.code() + ")"),
-                                    false);
-                            client.dispatcher().executorService().shutdown();
-                            client.connectionPool().evictAll();
+                            if (wrapped != null) disconnected(id, wrapped);
+                            else if (!retryResume(id))
+                                endIf(
+                                        id,
+                                        msg.get(R.string.err_audio_interrupted)
+                                                + (r == null ? "" : " (HTTP " + r.code() + ")"),
+                                        false);
+                            used.dispatcher().executorService().shutdown();
+                            used.connectionPool().evictAll();
                         }
                     });
         } catch (Exception e) {
@@ -1290,6 +1347,16 @@ final class Engine implements IntercomServer.Listener {
     }
 
     public synchronized void attach(String id, IntercomServer.Link l) {
+        if (reconnecting && id.equals(callId) && state.equals("in_call") && link == null) {
+            link = l;
+            reconnecting = false;
+            if (timeout != null) timeout.cancel(false);
+            detail = "";
+            diagnostics.event("Voice link back");
+            l.text(Wire.obj("type", "talk", "on", sending).toString());
+            changed();
+            return;
+        }
         if (!id.equals(callId)
                 || !(state.equals("connecting") || state.equals("listening"))
                 || link != null) {
@@ -1347,8 +1414,184 @@ final class Engine implements IntercomServer.Listener {
         }
     }
 
-    public void disconnected(String id, IntercomServer.Link l) {
-        if (l != null && l == link) endIf(id, msg.get(R.string.err_connection_ended), false);
+    public synchronized void disconnected(String id, IntercomServer.Link l) {
+        if (l == null || l != link) return;
+        if (resumable && id.equals(callId) && state.equals("in_call")) linkLost(id);
+        else endIf(id, msg.get(R.string.err_connection_ended), false);
+    }
+
+    // ---------------------------------------------------------------- resume
+
+    /** How long a call waits for its voice link to come back, as the kiosk holds it. */
+    static final long RESUME_MS = 30_000;
+
+    /** Whether the phone is on a local network: Wi-Fi, Ethernet or a VPN. Tests set it. */
+    java.util.function.BooleanSupplier localNetwork = () -> !Discovery.localIp().isEmpty();
+
+    /** How long after a failed resume the next one is tried. */
+    static final long RESUME_RETRY_MS = 2_000;
+
+    /** The next try of resume, cancelled when one goes out sooner. */
+    private ScheduledFuture<?> resumeRetry;
+
+    /**
+     * The voice link of a call the kiosk takes back dropped without an end, or the phone's
+     * network changed under it: the call stays up while the phone sends resume from its path now
+     * and opens the sockets again. The kiosk holds it as long; after that the call is lost.
+     */
+    private synchronized void linkLost(String id) {
+        if (!id.equals(callId) || !state.equals("in_call")) return;
+        IntercomServer.Link old = link;
+        link = null;
+        if (old != null) old.close();
+        VideoLink v = videoLink;
+        videoLink = null;
+        if (v != null) v.close();
+        if (videoRetry != null) videoRetry.cancel(false);
+        if (!reconnecting) {
+            reconnecting = true;
+            detail = msg.get(R.string.status_reconnecting);
+            diagnostics.event("Voice link lost, resuming the call");
+            arm(id, RESUME_MS, msg.get(R.string.err_connection_lost));
+            changed();
+        }
+        startResume(id);
+    }
+
+    /** The phone's network changed: a call it reached directly moves to the path there is now. */
+    private synchronized void moveCall() {
+        Peer p = peer;
+        if (!resumable || p == null || p.viaRelay) return;
+        if (state.equals("in_call")) linkLost(callId);
+        else if (state.equals("calling") || state.equals("ringing")) startResume(callId);
+    }
+
+    private synchronized void startResume(String id) {
+        if (!id.equals(callId) || id.equals(resuming)) return;
+        ScheduledFuture<?> retry = resumeRetry;
+        if (retry != null) retry.cancel(false); // this one goes first
+        resuming = id;
+        try {
+            io.execute(() -> resume(id));
+        } catch (RejectedExecutionException stopped) {
+            resuming = "";
+        }
+    }
+
+    /** A socket for a call under resume failed to open: resume is sent again. */
+    private synchronized boolean retryResume(String id) {
+        if (!reconnecting || !id.equals(callId)) return false;
+        retryResumeLater(id);
+        return true;
+    }
+
+    private synchronized void retryResumeLater(String id) {
+        resuming = "";
+        try {
+            resumeRetry =
+                    timer.schedule(() -> startResume(id), RESUME_RETRY_MS, TimeUnit.MILLISECONDS);
+        } catch (RejectedExecutionException stopped) {
+        }
+    }
+
+    /**
+     * The tunnel came up or its kiosk list changed: a call waiting for a path sends resume now,
+     * not with its next try.
+     */
+    private synchronized void resumeThroughRelay() {
+        if (resumable && reconnecting && state.equals("in_call") && relayPort() > 0
+                && resuming.isEmpty())
+            startResume(callId);
+    }
+
+    private boolean resumeLive() {
+        return state.equals("calling")
+                || state.equals("ringing")
+                || (state.equals("in_call") && reconnecting);
+    }
+
+    /** Sends resume over the path to the kiosk there is now, and tries again until one works. */
+    private void resume(String id) {
+        Peer call;
+        synchronized (this) {
+            if (!id.equals(callId) || peer == null || !resumeLive()) {
+                if (id.equals(resuming)) resuming = "";
+                return;
+            }
+            call = peer;
+        }
+        Peer p = pathTo(call);
+        String status = "";
+        if (p != null) {
+            int port = p.viaRelay ? relayPort() : port();
+            try {
+                String[] answer =
+                        request(
+                                p,
+                                "/api/intercom/call/" + id,
+                                Wire.obj(
+                                        "action",
+                                        "resume",
+                                        "from",
+                                        Wire.obj("port", port, "tls", config.tls())),
+                                id);
+                status =
+                        switch (Integer.parseInt(answer[0])) {
+                            case 200 -> new JSONObject(answer[1]).optString("status");
+                            case 403 -> "refused";
+                            case 404 -> "gone";
+                            case 409 -> "tls";
+                            default -> "";
+                        };
+            } catch (Exception e) {
+                diagnostics.error("Resume", e);
+            }
+        }
+        switch (status) {
+            case "resumed" -> resumed(id, p);
+            case "gone" -> endIf(id, msg.get(R.string.msg_call_ended), false);
+            case "refused", "tls" -> endIf(id, msg.get(R.string.err_connection_lost), false);
+            default -> retryResumeLater(id);
+        }
+    }
+
+    /**
+     * Where the kiosk of a call is reached now: directly on a local network, else through the
+     * relay, which needs its port P so the kiosk reaches the phone back. Null while there is none.
+     */
+    private Peer pathTo(Peer call) {
+        boolean local = localNetwork.getAsBoolean();
+        Peer relayed = null;
+        boolean listed = false;
+        for (Peer p : peers.values()) {
+            if (!call.id.equals(p.id)) continue;
+            listed = true;
+            if (!p.ready) continue;
+            if (!p.viaRelay) {
+                if (local) return p;
+            } else if (relayPort() > 0) relayed = p;
+        }
+        if (listed || call.viaRelay) return relayed;
+        // A caller that is no listed kiosk, such as the gateway calling for a bridge: its
+        // address from the call, directly on a local network, else through the relay, which
+        // reaches the gateway's own ports.
+        if (local) return call;
+        if (relayPort() <= 0) return null;
+        Peer p = Peer.from(call.json(), call.host);
+        p.viaRelay = true;
+        return p;
+    }
+
+    /** The kiosk took the call's new path: signals go there, and a call opens its sockets anew. */
+    private synchronized void resumed(String id, Peer p) {
+        if (!id.equals(callId) || !resumeLive()) return;
+        resuming = "";
+        peer = p;
+        diagnostics.event("Call resumed " + (p.viaRelay ? "through the relay" : "directly"));
+        changed();
+        if (!state.equals("in_call")) return;
+        io.execute(() -> connect(p, id));
+        if (peerVideo) io.execute(() -> connectVideo(p, id));
     }
 
     synchronized void talk(boolean on) {
@@ -1629,6 +1872,9 @@ final class Engine implements IntercomServer.Listener {
         callId = "";
         link = null;
         peer = null;
+        resumable = false;
+        reconnecting = false;
+        resuming = "";
         sending = false;
         handsFree = false;
         since = 0;
@@ -1716,6 +1962,11 @@ final class Engine implements IntercomServer.Listener {
                             tls.relay = c == null ? null : c.socketFactory();
                             syncRelayPeers();
                             changed();
+                            // Not under the relay's locks, which may be held here.
+                            try {
+                                timer.execute(this::resumeThroughRelay);
+                            } catch (RejectedExecutionException stopped) {
+                            }
                         },
                         m -> android.util.Log.i("IntercomRelay", m));
         self[0] = r;

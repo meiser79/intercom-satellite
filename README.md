@@ -49,6 +49,7 @@ The kiosks in the screenshots are simulated, and the pictures are drawings.
 - Call your kiosks and take their calls, video included, over mobile data or another Wi-Fi, through the Intercom Gateway for Kiosk Satellite app in your Home Assistant.
 - Signs in with a long-lived access token; no open port, no VPN, and the Home Assistant user need not be an administrator.
 - Finds the gateway on the home Wi-Fi by itself, and pauses at home, where the kiosks are reached directly.
+- A call carries on when the phone leaves the Wi-Fi: it shows *Reconnecting …* for a moment and comes back through Home Assistant. This needs Kiosk Satellite 2026.12.5 or later on the kiosk.
 - The home screen shows *Via Home Assistant* in place of the phone's address, and Settings shows the connection's status.
 
 **Quiet times**

@@ -29,6 +29,8 @@ public final class Peer {
     public boolean viaRelay;
     /** Whether the kiosk takes video calls. */
     public boolean video;
+    /** Whether the kiosk takes a call back after the phone's network changed (resume). */
+    public boolean resume;
     public long checked;
     /** When it last answered, or was found; found devices that stop answering are dropped. */
     public long seen;

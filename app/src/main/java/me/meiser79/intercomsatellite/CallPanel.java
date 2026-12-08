@@ -429,7 +429,7 @@ final class CallPanel {
             case "broadcasting":
                 return e.detail;
             default:
-                res = R.string.status_connected;
+                res = e.reconnecting ? R.string.status_reconnecting : R.string.status_connected;
         }
         return root.getContext().getString(res);
     }

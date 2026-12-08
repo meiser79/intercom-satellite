@@ -344,6 +344,14 @@ final class RelayClient {
         return detail;
     }
 
+    /** When the tunnel there is now came up. */
+    private volatile long upSince;
+
+    /** Whether the tunnel is up and came up after {@code time}, e.g. on the network there is now. */
+    boolean upSince(long time) {
+        return state == State.CONNECTED && upSince >= time;
+    }
+
     /** The port the gateway announces this phone at, 0 for none. */
     int port() {
         Tunnel t = current;
@@ -610,6 +618,7 @@ final class RelayClient {
             if (ha == h) ha = null;
         }
         h.close();
+        upSince = System.currentTimeMillis();
         set(State.CONNECTED, Problem.NONE, "");
         while (running && !paused && !t.closed.await(60_000, TimeUnit.MILLISECONDS)) {}
         log.accept("relay: tunnel closed");

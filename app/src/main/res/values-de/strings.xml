@@ -95,6 +95,7 @@
     <string name="status_calling">Kiosk wird angerufen …</string>
     <string name="status_ringing">möchte mit dir sprechen</string>
     <string name="status_connecting">Audio wird verbunden …</string>
+    <string name="status_reconnecting">Verbindung wird wiederhergestellt …</string>
     <string name="status_listening">Du hörst eine Durchsage</string>
     <string name="status_connected">Verbunden</string>
     <string name="timer_zero">00:00</string>
@@ -282,6 +283,7 @@
     <string name="err_caller_unreachable">Anrufer nicht erreichbar</string>
     <string name="ann_closed">Durchsage geschlossen</string>
     <string name="err_connection_ended">Verbindung beendet</string>
+    <string name="err_connection_lost">Die Verbindung ist abgerissen</string>
     <string name="err_audio_interrupted">Audioverbindung unterbrochen</string>
     <string name="listen_only">Nur Hören: %s</string>
     <string name="other_speaking">Die andere Seite spricht</string>
