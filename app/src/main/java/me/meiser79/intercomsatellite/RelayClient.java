@@ -43,7 +43,7 @@ import java.util.function.Supplier;
 import javax.net.SocketFactory;
 
 /**
- * The tunnel to the Kiosk Satellite Intercom Gateway through Home Assistant ingress, for calls
+ * The tunnel to the Intercom Gateway for Kiosk Satellite through Home Assistant ingress, for calls
  * outside the home network (docs/Relay.md in the gateway's repository).
  *
  * <p>It signs in to Home Assistant with a long-lived access token, asks for the gateway app's

@@ -93,7 +93,7 @@ final class Discovery {
                         enqueue(i);
                     }
                 };
-        nsd.discoverServices("_ks-intercom-gw._tcp.", NsdManager.PROTOCOL_DNS_SD, gateway);
+        nsd.discoverServices("_intercom-gw._tcp.", NsdManager.PROTOCOL_DNS_SD, gateway);
     }
 
     /**
@@ -127,7 +127,7 @@ final class Discovery {
                     }
 
                     public void onServiceResolved(NsdServiceInfo i) {
-                        if (!stopped && i.getServiceName().startsWith("ks-gw-")) {
+                        if (!stopped && i.getServiceName().startsWith("intercom-gw-")) {
                             engine.gatewayFound(attr(i, "slug"));
                         } else if (!stopped && i.getHost() != null) {
                             Peer p =

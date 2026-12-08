@@ -20,7 +20,7 @@
 
 ## Calls away from home
 
-Away from home, over mobile data or another Wi-Fi, the app reaches the kiosks through Home Assistant. This needs the [Kiosk Satellite Intercom Gateway](https://github.com/meiser79/kiosk-satellite-intercom-gateway) app in Home Assistant, set up with the same intercom key, and Home Assistant reachable from outside over `https://`, through Nabu Casa or your own reverse proxy.
+Away from home, over mobile data or another Wi-Fi, the app reaches the kiosks through Home Assistant. This needs the [Intercom Gateway for Kiosk Satellite](https://github.com/meiser79/intercom-gateway) app in Home Assistant, set up with the same intercom key, and Home Assistant reachable from outside over `https://`, through Nabu Casa or your own reverse proxy.
 
 1. In Home Assistant, sign in as the user the phone should use (it need not be an administrator) and create a token under **Profile → Security → Long-lived access tokens**.
 2. In the app, under **Settings → Calls away from home**, turn it on and enter the **Home Assistant address** you use from outside, for example `https://ha.example.org`, and the **token**.

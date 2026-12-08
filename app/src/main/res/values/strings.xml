@@ -143,7 +143,7 @@
     <string name="setting_tls_hint">Must match “Encrypt communications” on the kiosk.</string>
     <string name="section_remote">REMOTE ACCESS</string>
     <string name="setting_relay">Calls away from home</string>
-    <string name="setting_relay_hint">Through the “Kiosk Satellite Intercom Gateway” app in Home Assistant. Create the token in Home Assistant under Profile → Security → Long-lived access tokens.</string>
+    <string name="setting_relay_hint">Through the “Intercom Gateway for Kiosk Satellite” app in Home Assistant. Create the token in Home Assistant under Profile → Security → Long-lived access tokens.</string>
     <string name="field_relay_url">Home Assistant address</string>
     <string name="field_relay_url_helper">The address Home Assistant is reached at from outside, e.g. https://ha.example.org</string>
     <string name="error_relay_url">Starts with https://</string>

@@ -4,7 +4,7 @@ An Android intercom for [Kiosk Satellite](https://github.com/jxlarrea/kiosk-sate
 
 Intercom Satellite is an independent companion and not affiliated with Kiosk Satellite.
 
-Calls stay on your local network: no cloud and no account, and nothing is recorded. Away from home, calls can go through your own Home Assistant with the [Kiosk Satellite Intercom Gateway](https://github.com/meiser79/kiosk-satellite-intercom-gateway). Android 12 or later.
+Calls stay on your local network: no cloud and no account, and nothing is recorded. Away from home, calls can go through your own Home Assistant with the [Intercom Gateway for Kiosk Satellite](https://github.com/meiser79/intercom-gateway). Android 12 or later.
 
 ## Screenshots
 
@@ -46,7 +46,7 @@ The kiosks in the screenshots are simulated, and the pictures are drawings.
 - Long-press the app icon to call your favorite kiosks straight away.
 
 **Away from home**
-- Call your kiosks and take their calls, video included, over mobile data or another Wi-Fi, through the Kiosk Satellite Intercom Gateway app in your Home Assistant.
+- Call your kiosks and take their calls, video included, over mobile data or another Wi-Fi, through the Intercom Gateway for Kiosk Satellite app in your Home Assistant.
 - Signs in with a long-lived access token; no open port, no VPN, and the Home Assistant user need not be an administrator.
 - Finds the gateway on the home Wi-Fi by itself, and pauses at home, where the kiosks are reached directly.
 - The home screen shows *Via Home Assistant* in place of the phone's address, and Settings shows the connection's status.
@@ -96,7 +96,7 @@ Pushing a tag that matches the app's version, such as `v1.0.0`, makes GitHub Act
 
 Intercom Satellite speaks the [Kiosk Satellite intercom protocol](https://kiosksatellite.com/docs/intercom/): discovery over mDNS (`_kiosk-satellite._tcp`), HMAC-SHA256 tokens, PCM16 16 kHz audio over WebSockets, and H.264 video over a separate per-call WebSocket with per-frame acknowledgements.
 
-Away from home, the app carries these connections in one WebSocket tunnel to the gateway, through Home Assistant ingress, and reaches the kiosks through a local SOCKS proxy that takes only the app itself, by a secret made at each start; the gateway announces the phone on the home network in its place. The design is in the gateway's [docs/Relay.md](https://github.com/meiser79/kiosk-satellite-intercom-gateway/blob/main/docs/Relay.md).
+Away from home, the app carries these connections in one WebSocket tunnel to the gateway, through Home Assistant ingress, and reaches the kiosks through a local SOCKS proxy that takes only the app itself, by a secret made at each start; the gateway announces the phone on the home network in its place. The design is in the gateway's [docs/Relay.md](https://github.com/meiser79/intercom-gateway/blob/main/docs/Relay.md).
 
 ## Credits
 

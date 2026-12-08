@@ -143,7 +143,7 @@
     <string name="setting_tls_hint">Muss zu „Encrypt communications“ am Kiosk passen.</string>
     <string name="section_remote">FERNZUGRIFF</string>
     <string name="setting_relay">Anrufe von unterwegs</string>
-    <string name="setting_relay_hint">Über die App „Kiosk Satellite Intercom Gateway“ in Home Assistant. Den Token in Home Assistant unter Profil → Sicherheit → Langlebige Zugangs-Token erstellen.</string>
+    <string name="setting_relay_hint">Über die App „Intercom Gateway for Kiosk Satellite“ in Home Assistant. Den Token in Home Assistant unter Profil → Sicherheit → Langlebige Zugangs-Token erstellen.</string>
     <string name="field_relay_url">Home-Assistant-Adresse</string>
     <string name="field_relay_url_helper">Die Adresse, unter der Home Assistant von außen erreichbar ist, z. B. https://ha.example.org</string>
     <string name="error_relay_url">Beginnt mit https://</string>
