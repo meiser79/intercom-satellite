@@ -42,6 +42,12 @@ The status below the fields shows what the connection is doing:
 
 Away from home the app keeps the connection open in the background, which needs **Background reception**. If the connection drops every minute, the reverse proxy in front of Home Assistant closes quiet connections; how to raise its timeouts is described in the gateway's [Reverse proxy: idle timeouts](https://github.com/meiser79/intercom-gateway/blob/main/docs/Relay.md#reverse-proxy-idle-timeouts). The token is stored encrypted on the phone and is not part of a settings export.
 
+## Android Auto
+
+With the phone connected to the car, Android Auto lists Intercom Satellite among the calling apps. It shows the kiosks, favorites first, to call with a tap, a switch for **Do not disturb**, and the call list to call back. Calls appear in Android Auto's own call screen. The microphone permission must already be granted on the phone.
+
+Android Auto only takes apps installed from Google Play, unless you allow others: open Android Auto's settings on the phone, tap **Version** ten times to unlock the developer settings, then turn on **Unknown sources** in the developer settings from the menu at the top.
+
 ## Reception while the phone is locked
 
 When the intercom first runs, the app asks to allow unrestricted battery use, and, while calls ring in the app, to show them full screen on the lock screen. Whatever you skip or later take back shows up in **Settings** as **Background reception** or **Calls on the lock screen**. Some manufacturers still limit background activity. Active reception uses more battery. **Turn off availability** stops it; the app then does not start automatically after a restart.

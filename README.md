@@ -23,6 +23,7 @@ The kiosks in the screenshots are simulated, and the pictures are drawings.
 - Incoming calls ring in the app, also when the phone is locked, and are Android calls too: a Bluetooth headset, the car or a watch shows them and can answer, mute and end them.
 - Call audio goes to a connected Bluetooth or wired headset by itself, and the headset's button answers and ends calls.
 - Kiosk calls stay out of the phone app's call log; the app keeps its own.
+- Android Auto lists the reachable kiosks and the call list, to call or call back with a tap, and shows calls in its own call screen. Installed from outside Google Play, the app needs **Unknown sources** turned on in Android Auto's developer settings.
 - The phone vibrates while a call rings (not in silent mode), and the screen turns off while you hold the phone to your ear.
 
 **Video**

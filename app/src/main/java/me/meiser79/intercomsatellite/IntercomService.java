@@ -13,6 +13,11 @@ import android.net.wifi.WifiManager;
 import android.os.*;
 import android.view.KeyEvent;
 
+import androidx.car.app.notification.CarAppExtender;
+import androidx.car.app.notification.CarNotificationManager;
+import androidx.car.app.notification.CarPendingIntent;
+import androidx.core.app.NotificationCompat;
+
 public final class IntercomService extends Service {
     static volatile IntercomService instance;
     volatile Engine engine;
@@ -85,6 +90,7 @@ public final class IntercomService extends Service {
             STOP = "stop",
             DECLINE = "decline",
             HANG_UP = "hangUp",
+            DISMISS = "dismiss",
             RELOAD = "reload";
 
     public void onCreate() {
@@ -139,6 +145,11 @@ public final class IntercomService extends Service {
         if (DECLINE.equals(action)) {
             if (engine != null && engine.callId.equals(intent.getStringExtra("call")))
                 engine.finish(getString(R.string.msg_call_declined), true);
+            return START_NOT_STICKY;
+        }
+        // A notice cleared in Android Auto goes from the phone too.
+        if (DISMISS.equals(action)) {
+            getSystemService(NotificationManager.class).cancel(intent.getIntExtra("id", 0));
             return START_NOT_STICKY;
         }
         if (HANG_UP.equals(action)) {
@@ -462,24 +473,56 @@ public final class IntercomService extends Service {
                                         Intent.FLAG_ACTIVITY_NEW_TASK
                                                 | Intent.FLAG_ACTIVITY_SINGLE_TOP),
                         PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-        getSystemService(NotificationManager.class)
+        // In Android Auto too: the call list there, or the kiosk called back.
+        ComponentName car = new ComponentName(this, IntercomCarAppService.class);
+        PendingIntent carCalls =
+                CarPendingIntent.getCarApp(
+                        this,
+                        id,
+                        new Intent(Intent.ACTION_VIEW)
+                                .setComponent(car)
+                                .putExtra(IntercomCarAppService.EXTRA_CALLS, true),
+                        PendingIntent.FLAG_UPDATE_CURRENT);
+        PendingIntent carCallBack =
+                CarPendingIntent.getCarApp(
+                        this,
+                        id + 0x10000,
+                        new Intent(Intent.ACTION_VIEW)
+                                .setComponent(car)
+                                .putExtra(IntercomCarAppService.EXTRA_CALL_BACK, p.id),
+                        PendingIntent.FLAG_UPDATE_CURRENT);
+        CarNotificationManager.from(this)
                 .notify(
                         id,
-                        new Notification.Builder(this, "missed")
+                        new NotificationCompat.Builder(this, "missed")
                                 .setSmallIcon(R.drawable.ic_notification)
                                 .setContentTitle(getString(R.string.msg_call_missed))
                                 .setContentText(name)
-                                .setCategory(Notification.CATEGORY_MISSED_CALL)
+                                .setCategory(NotificationCompat.CATEGORY_MISSED_CALL)
                                 .setShowWhen(true)
                                 .setContentIntent(history)
                                 .setAutoCancel(true)
-                                .addAction(
-                                        new Notification.Action.Builder(
-                                                        null,
+                                .addAction(0, getString(R.string.notif_call_back), callBack)
+                                .extend(
+                                        new CarAppExtender.Builder()
+                                                .setSmallIcon(R.drawable.ic_notification)
+                                                .setContentTitle(getString(R.string.msg_call_missed))
+                                                .setContentText(name)
+                                                .setContentIntent(carCalls)
+                                                .setDeleteIntent(
+                                                        PendingIntent.getService(
+                                                                this,
+                                                                id + 0x20000,
+                                                                new Intent(this, IntercomService.class)
+                                                                        .setAction(DISMISS)
+                                                                        .putExtra("id", id),
+                                                                PendingIntent.FLAG_UPDATE_CURRENT
+                                                                        | PendingIntent.FLAG_IMMUTABLE))
+                                                .addAction(
+                                                        R.drawable.ic_call,
                                                         getString(R.string.notif_call_back),
-                                                        callBack)
-                                                .build())
-                                .build());
+                                                        carCallBack)
+                                                .build()));
     }
 
     private String ongoingText(Engine e) {
