@@ -695,13 +695,12 @@ internal class MainActivity : AppCompatActivity(), CallPanel.Host, KioskDialogs.
             Ui.toast(this, R.string.toast_finish_call_first)
             return
         }
-        for (p in e.peers.values) {
-            if (quickPeer == p.id && p.ready) {
-                quickPeer = ""
-                // A kiosk without video, or a phone without a camera, gets a voice call.
-                callPeer(e, p, quickVideo && p.video && p.candidatePin.isEmpty() && e.cameraReady())
-                return
-            }
+        val p = Peers.ready(e, quickPeer)
+        if (p != null) {
+            quickPeer = ""
+            // A kiosk without video, or a phone without a camera, gets a voice call.
+            callPeer(e, p, quickVideo && p.video && p.candidatePin.isEmpty() && e.cameraReady())
+            return
         }
         val known = findKnownPeer(quickPeer)
         if (known == null) {
