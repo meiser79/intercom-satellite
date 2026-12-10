@@ -29,7 +29,7 @@ The kiosks in the screenshots are simulated, and the pictures are drawings.
 **Video**
 - Video calls with kiosks that support them: see the kiosk's camera and, once you tap, send your own.
 - Switch between the front and back camera during the call.
-- Full screen: tap the picture for the kiosk's camera over the whole screen, with the call's controls.
+- Full screen: once a video call is answered, the kiosk's camera fills the screen, with the call's controls; a button in the call screen opens it again.
 - Leave the app and the kiosk's picture stays on screen in a picture-in-picture window.
 - Three quality levels, from 640 × 480 at 15 fps to 1280 × 720 at 30 fps.
 
