@@ -18,6 +18,12 @@
         <item name="iconTint">?attr/colorOnError</item>
     </style>
 
+    <!-- The same size as the tonal icon buttons beside it, in the colors of the button above. -->
+    <style name="Widget.App.IconButton.Danger" parent="Widget.Material3.Button.IconButton.Filled.Tonal">
+        <item name="backgroundTint">?attr/colorError</item>
+        <item name="iconTint">?attr/colorOnError</item>
+    </style>
+
 
     <style name="TextAppearance.App.Overline" parent="TextAppearance.Material3.LabelMedium">
         <item name="android:textColor">?attr/colorPrimary</item>

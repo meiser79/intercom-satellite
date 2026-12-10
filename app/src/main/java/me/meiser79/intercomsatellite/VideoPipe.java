@@ -28,16 +28,20 @@ class VideoPipe {
         void changed();
     }
 
-    /** Who hands over a surface: the call screen, the phone app, or the picture-in-picture window. */
-    static final int APP = 0, PHONE = 1, PIP = 2;
+    /**
+     * Who hands over a surface: the call screen, the phone app, the picture-in-picture window, or
+     * the call in full screen. The first of phone app, picture-in-picture, full screen and call
+     * screen that has one shows the picture.
+     */
+    static final int APP = 0, PHONE = 1, PIP = 2, FULL = 3;
 
     private final Context context;
     private final Sink sink;
     private CameraSender camera;
     private VideoDecoder far;
-    private final Surface[] farSurfaces = new Surface[3];
+    private final Surface[] farSurfaces = new Surface[4];
     /** A SurfaceTexture (app) or a Surface (phone app). */
-    private final Object[] selfWindows = new Object[3];
+    private final Object[] selfWindows = new Object[4];
     private Object selfWindow;
     private Surface farSurface;
     private int rotation;
@@ -203,10 +207,7 @@ class VideoPipe {
     /** A screen's surface for the other side's picture, or null when it is gone. */
     synchronized void farSurface(int source, Surface surface) {
         farSurfaces[source] = surface;
-        Surface next =
-                farSurfaces[PHONE] != null
-                        ? farSurfaces[PHONE]
-                        : farSurfaces[PIP] != null ? farSurfaces[PIP] : farSurfaces[APP];
+        Surface next = first(farSurfaces);
         if (next == farSurface) return;
         farSurface = next;
         if (far != null) far.surface(next);
@@ -221,15 +222,18 @@ class VideoPipe {
         Object next;
         synchronized (this) {
             selfWindows[source] = window;
-            next =
-                    selfWindows[PHONE] != null
-                            ? selfWindows[PHONE]
-                            : selfWindows[PIP] != null ? selfWindows[PIP] : selfWindows[APP];
+            next = first(selfWindows);
             if (next == selfWindow) return;
             selfWindow = next;
             current = camera;
         }
         if (current != null) current.preview(next, next != null && next == selfWindows[PHONE]);
+    }
+
+    private static <T> T first(T[] by) {
+        for (int source : new int[] {PHONE, PIP, FULL, APP})
+            if (by[source] != null) return by[source];
+        return null;
     }
 
     /** The display rotation in degrees. */

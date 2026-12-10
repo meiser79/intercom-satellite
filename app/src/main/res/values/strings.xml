@@ -352,6 +352,9 @@
     <string name="video_far_off">The other camera is off.</string>
     <string name="self_view">Your camera</string>
     <string name="far_view">Picture from the kiosk</string>
+    <string name="fullscreen_enter">Full screen</string>
+    <string name="fullscreen_exit">Leave full screen</string>
+    <string name="microphone">Microphone</string>
     <string name="toast_camera_permission_denied">Without camera access the call stays voice only.</string>
     <string name="toast_camera_unavailable">The camera is not available.</string>
     <string name="setting_video">Video calls</string>

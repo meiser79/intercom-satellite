@@ -30,6 +30,136 @@
         </FrameLayout>
     </androidx.core.widget.NestedScrollView>
 
+    <!-- A video call over the whole screen: the kiosk's picture, this phone's camera in the
+         corner, and the call's controls, which a tap on the picture hides and shows. -->
+    <FrameLayout
+        android:id="@+id/full_frame"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@android:color/black"
+        android:clickable="true"
+        android:elevation="12dp"
+        android:focusable="true"
+        android:visibility="gone">
+
+        <TextureView
+            android:id="@+id/full_far"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:layout_gravity="center"
+            android:contentDescription="@string/far_view" />
+
+        <TextView
+            android:id="@+id/full_note"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:gravity="center"
+            android:padding="16dp"
+            android:textAppearance="?attr/textAppearanceBodyLarge"
+            android:textColor="@android:color/white" />
+
+        <com.google.android.material.card.MaterialCardView
+            android:id="@+id/full_self_card"
+            style="@style/Widget.Material3.CardView.Filled"
+            android:layout_width="96dp"
+            android:layout_height="128dp"
+            android:layout_gravity="top|start"
+            android:layout_margin="16dp"
+            app:cardBackgroundColor="@android:color/black"
+            app:cardCornerRadius="12dp">
+
+            <TextureView
+                android:id="@+id/full_self"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:contentDescription="@string/self_view" />
+        </com.google.android.material.card.MaterialCardView>
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/full_exit"
+            style="@style/Widget.Material3.Button.IconButton.Filled.Tonal"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="top|end"
+            android:layout_margin="12dp"
+            android:contentDescription="@string/fullscreen_exit"
+            android:tooltipText="@string/fullscreen_exit"
+            app:icon="@drawable/ic_fullscreen_exit" />
+
+        <!-- Like the call screen's controls: a filled button is on. -->
+        <LinearLayout
+            android:id="@+id/full_controls"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="bottom|center_horizontal"
+            android:layout_marginBottom="24dp"
+            android:orientation="horizontal">
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/full_mic"
+                style="@style/Widget.Material3.Button.IconButton.Filled.Tonal"
+                android:layout_width="64dp"
+                android:layout_height="56dp"
+                android:checkable="true"
+                android:contentDescription="@string/microphone"
+                android:tooltipText="@string/microphone"
+                app:icon="@drawable/ic_mic"
+                app:iconGravity="textStart"
+                app:iconPadding="0dp" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/full_speaker"
+                style="@style/Widget.Material3.Button.IconButton.Filled.Tonal"
+                android:layout_width="64dp"
+                android:layout_height="56dp"
+                android:layout_marginStart="8dp"
+                android:checkable="true"
+                android:contentDescription="@string/speaker"
+                android:tooltipText="@string/speaker"
+                app:icon="@drawable/ic_volume_up"
+                app:iconGravity="textStart"
+                app:iconPadding="0dp" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/full_camera"
+                style="@style/Widget.Material3.Button.IconButton.Filled.Tonal"
+                android:layout_width="64dp"
+                android:layout_height="56dp"
+                android:layout_marginStart="8dp"
+                android:checkable="true"
+                android:contentDescription="@string/camera_turn_on"
+                android:tooltipText="@string/camera_turn_on"
+                app:icon="@drawable/ic_videocam"
+                app:iconGravity="textStart"
+                app:iconPadding="0dp" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/full_switch_camera"
+                style="@style/Widget.Material3.Button.IconButton.Filled.Tonal"
+                android:layout_width="64dp"
+                android:layout_height="56dp"
+                android:layout_marginStart="8dp"
+                android:contentDescription="@string/camera_switch"
+                android:tooltipText="@string/camera_switch"
+                app:icon="@drawable/ic_cameraswitch"
+                app:iconGravity="textStart"
+                app:iconPadding="0dp" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/full_end"
+                style="@style/Widget.App.IconButton.Danger"
+                android:layout_width="64dp"
+                android:layout_height="56dp"
+                android:layout_marginStart="8dp"
+                android:contentDescription="@string/end_call"
+                android:tooltipText="@string/end_call"
+                app:icon="@drawable/ic_call_end"
+                app:iconGravity="textStart"
+                app:iconPadding="0dp" />
+        </LinearLayout>
+    </FrameLayout>
+
     <!-- The kiosk's picture alone, or this phone's camera without one, while the call shows in a
          picture-in-picture window. A TextureView takes no background, so a frame paints the black
          around it. -->

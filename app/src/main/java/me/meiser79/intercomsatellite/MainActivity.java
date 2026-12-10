@@ -120,10 +120,11 @@ public final class MainActivity extends AppCompatActivity
         config = new Config(this);
         dialogs = new KioskDialogs(this, config, this);
         setContentView(R.layout.activity_main);
+        // Before the call screen's: back leaves full screen before it ends the call.
+        getOnBackPressedDispatcher().addCallback(this, endCallOnBack);
         bindViews();
         Ui.applyBottomInsets(findViewById(R.id.scroll));
         setVolumeControlStream(AudioManager.STREAM_VOICE_CALL);
-        getOnBackPressedDispatcher().addCallback(this, endCallOnBack);
         handleIntent(getIntent());
         render(engine());
     }
@@ -177,7 +178,7 @@ public final class MainActivity extends AppCompatActivity
 
         homeContent = findViewById(R.id.home_content);
         callContent = findViewById(R.id.call_content);
-        callPanel = new CallPanel(callContent, config, this);
+        callPanel = new CallPanel(callContent, findViewById(R.id.full_frame), config, this);
 
         statusTitle = homeContent.findViewById(R.id.status_title);
         statusHint = homeContent.findViewById(R.id.status_hint);
@@ -430,7 +431,10 @@ public final class MainActivity extends AppCompatActivity
         setShowWhenLocked(calling);
         setTurnScreenOn(calling && e.state.equals("ringing"));
         if (calling) callPanel.render(e);
-        else renderHome(e);
+        else {
+            callPanel.leaveFullScreen();
+            renderHome(e);
+        }
         // Not while a widget, shortcut or notification is about to start something.
         if (checklistPending
                 && resumed

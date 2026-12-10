@@ -1701,6 +1701,13 @@ final class Engine implements IntercomServer.Listener {
         changed();
     }
 
+    /** A picture is watched, not held to the ear: the loudspeaker, unless a headset is in. */
+    synchronized void speakerForPicture() {
+        if (speaker || broadcast || audio.headsetConnected()) return;
+        speaker = true;
+        audio.speaker(true);
+    }
+
     /** Turns this device's camera on or off in the current call. Only a tap turns it on. */
     synchronized boolean camera(boolean on) {
         if (on == cameraOn) return true;
@@ -1708,11 +1715,7 @@ final class Engine implements IntercomServer.Listener {
             if (broadcast || !peerVideo || !cameraReady() || !videoLive()) return false;
             cameraOn = true;
             video.startCamera(config.videoQuality());
-            // A picture is watched, not held to the ear.
-            if (!speaker && !audio.headsetConnected()) {
-                speaker = true;
-                audio.speaker(true);
-            }
+            speakerForPicture();
             diagnostics.event("Camera on");
         } else {
             cameraOn = false;

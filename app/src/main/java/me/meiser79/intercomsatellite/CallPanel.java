@@ -46,6 +46,8 @@ final class CallPanel {
     private final MaterialButton trust, accept, acceptVideo, camera, switchCamera, talk, decline;
     private final MaterialButton speaker, pushToTalk;
     private final View video, avatar, selfCard, controls;
+    private final MaterialButton fullscreen;
+    private final FullScreenVideo full;
     private final TextureView farView, selfView;
     private final TextView videoNote;
     private Surface farSurface;
@@ -55,7 +57,7 @@ final class CallPanel {
     private boolean touchHeld;
     private int finishReason = R.string.msg_call_ended;
 
-    CallPanel(View root, Config config, Host host) {
+    CallPanel(View root, View fullFrame, Config config, Host host) {
         this.root = root;
         this.config = config;
         this.host = host;
@@ -83,6 +85,8 @@ final class CallPanel {
         decline = root.findViewById(R.id.btn_decline);
         speaker = root.findViewById(R.id.btn_speaker);
         pushToTalk = root.findViewById(R.id.btn_push_to_talk);
+        fullscreen = root.findViewById(R.id.btn_fullscreen);
+        full = new FullScreenVideo(fullFrame, host);
 
         meter.setLevelSource(
                 () -> {
@@ -92,23 +96,31 @@ final class CallPanel {
         accept.setOnClickListener(v -> host.acceptCall());
         acceptVideo.setOnClickListener(v -> host.acceptVideoCall());
         camera.setOnClickListener(v -> host.toggleCamera());
-        switchCamera.setOnClickListener(
+        full.camera.setOnClickListener(v -> host.toggleCamera());
+        View.OnClickListener switchIt =
                 v -> {
                     Engine e = host.engine();
                     if (e != null) e.switchCamera();
-                });
+                };
+        switchCamera.setOnClickListener(switchIt);
+        full.switchCamera.setOnClickListener(switchIt);
+        fullscreen.setOnClickListener(v -> full.enter());
+        video.setOnClickListener(v -> full.enter());
         setUpVideoViews();
         trust.setOnClickListener(
                 v -> {
                     Engine e = host.engine();
                     if (e != null && e.peer != null) host.trust(e.peer);
                 });
-        decline.setOnClickListener(
+        View.OnClickListener finish =
                 v -> {
                     Engine e = host.engine();
                     if (e != null) e.finish(root.getContext().getString(finishReason), true);
-                });
-        setUpTalkButton();
+                };
+        decline.setOnClickListener(finish);
+        full.end.setOnClickListener(finish);
+        setUpTalkButton(talk);
+        setUpTalkButton(full.mic);
 
         // The buttons toggle themselves on a tap; the next render sets them from the engine.
         pushToTalk.setOnClickListener(
@@ -118,14 +130,16 @@ final class CallPanel {
                     e.handsFree(!e.handsFree);
                     updateTalk(e);
                 });
-        speaker.setOnClickListener(
+        View.OnClickListener toggleSpeaker =
                 v -> {
                     Engine e = host.engine();
                     if (e == null) return;
                     e.speaker = !e.speaker;
                     e.audio.speaker(e.speaker);
                     updateTalk(e);
-                });
+                };
+        speaker.setOnClickListener(toggleSpeaker);
+        full.speaker.setOnClickListener(toggleSpeaker);
     }
 
     /** Hands the picture surfaces to the call's video while they exist. */
@@ -170,7 +184,7 @@ final class CallPanel {
     }
 
     /** Hold to talk, or tap to toggle the microphone while hands-free is on. */
-    private void setUpTalkButton() {
+    private void setUpTalkButton(MaterialButton talk) {
         talk.setOnTouchListener(
                 (v, event) -> {
                     Engine e = host.engine();
@@ -257,6 +271,14 @@ final class CallPanel {
         camera.setContentDescription(cameraLabel);
         camera.setTooltipText(cameraLabel);
         renderVideo(e);
+        full.mic.setVisibility(!phone && live ? View.VISIBLE : View.GONE);
+        full.speaker.setVisibility(!phone && live ? View.VISIBLE : View.GONE);
+        full.camera.setVisibility(camera.getVisibility());
+        full.camera.setChecked(e.cameraOn);
+        full.camera.setContentDescription(cameraLabel);
+        full.camera.setTooltipText(cameraLabel);
+        full.switchCamera.setVisibility(switchCamera.getVisibility());
+        full.render(e);
         talk.setVisibility(!phone && live ? View.VISIBLE : View.GONE);
         speaker.setVisibility(!phone && live ? View.VISIBLE : View.GONE);
         pushToTalk.setVisibility(!phone && live ? View.VISIBLE : View.GONE);
@@ -294,12 +316,14 @@ final class CallPanel {
 
     /** Where the kiosk's picture is on screen, or null when it is not shown. */
     Rect farBounds() {
+        if (full.shown()) return full.farBounds();
         Rect r = new Rect();
         return farView.isShown() && farView.getGlobalVisibleRect(r) ? r : null;
     }
 
     /** Where this phone's camera is on screen, or null when it is not shown. */
     Rect selfBounds() {
+        if (full.shown()) return full.selfBounds();
         Rect r = new Rect();
         return selfView.isShown() && selfView.getGlobalVisibleRect(r) ? r : null;
     }
@@ -311,6 +335,7 @@ final class CallPanel {
         avatar.setVisibility(show ? View.GONE : View.VISIBLE);
         farView.setVisibility(e.farCamera ? View.VISIBLE : View.INVISIBLE);
         selfCard.setVisibility(e.cameraOn ? View.VISIBLE : View.GONE);
+        fullscreen.setVisibility(FullScreenVideo.possible(e) ? View.VISIBLE : View.GONE);
         shownFarWidth = shownFarHeight = shownSelfWidth = shownSelfHeight = -1;
         if (show) layoutVideo(e);
         updateVideoNote(e);
@@ -388,6 +413,12 @@ final class CallPanel {
             note = R.string.video_reconnecting;
         videoNote.setVisibility(note == 0 ? View.GONE : View.VISIBLE);
         if (note != 0) videoNote.setText(note);
+        full.showNote(note);
+    }
+
+    /** Leaves full screen, when the call is over. */
+    void leaveFullScreen() {
+        full.leave();
     }
 
     /** Cheap per-tick update: elapsed time and level meter. */
@@ -399,6 +430,7 @@ final class CallPanel {
             layoutVideo(e);
             updateVideoNote(e);
         }
+        if (full.shown()) full.layout(e);
         int turned = displayRotation();
         if (turned != rotation) {
             rotation = turned;
@@ -449,6 +481,12 @@ final class CallPanel {
             hint.setText(e.sending ? R.string.hint_transmitting : R.string.hint_hold);
         }
         pushToTalk.setChecked(!e.handsFree);
+        full.mic.setEnabled(mic);
+        full.mic.setChecked(mic && e.sending);
+        full.mic.setIconResource(mic && e.sending ? R.drawable.ic_mic : R.drawable.ic_mic_off);
+        full.mic.setContentDescription(talk.getText());
+        full.mic.setTooltipText(talk.getText());
         speaker.setChecked(e.speaker);
+        full.speaker.setChecked(e.speaker);
     }
 }

@@ -352,6 +352,9 @@
     <string name="video_far_off">Die andere Kamera ist aus.</string>
     <string name="self_view">Deine Kamera</string>
     <string name="far_view">Bild vom Kiosk</string>
+    <string name="fullscreen_enter">Vollbild</string>
+    <string name="fullscreen_exit">Vollbild beenden</string>
+    <string name="microphone">Mikrofon</string>
     <string name="toast_camera_permission_denied">Ohne Kamerazugriff bleibt der Anruf ohne Bild.</string>
     <string name="toast_camera_unavailable">Die Kamera ist nicht verfügbar.</string>
     <string name="setting_video">Videoanrufe</string>
