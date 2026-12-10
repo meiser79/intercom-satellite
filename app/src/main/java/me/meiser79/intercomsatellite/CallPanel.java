@@ -1,5 +1,6 @@
 package me.meiser79.intercomsatellite;
 
+import android.app.Activity;
 import android.graphics.Rect;
 import android.graphics.SurfaceTexture;
 import android.view.Display;
@@ -56,6 +57,9 @@ final class CallPanel {
 
     private boolean touchHeld;
     private int finishReason = R.string.msg_call_ended;
+
+    /** The call that opened in full screen already. */
+    private String fullScreenCall = "";
 
     CallPanel(View root, View fullFrame, Config config, Host host) {
         this.root = root;
@@ -277,6 +281,15 @@ final class CallPanel {
         full.camera.setContentDescription(cameraLabel);
         full.camera.setTooltipText(cameraLabel);
         full.switchCamera.setVisibility(switchCamera.getVisibility());
+        // A video call opens in full screen once, as it is answered; leaving it stays left.
+        if (e.state.equals("in_call")
+                && !e.broadcast
+                && FullScreenVideo.possible(e)
+                && !e.callId.equals(fullScreenCall)
+                && !(root.getContext() instanceof Activity a && a.isInPictureInPictureMode())) {
+            fullScreenCall = e.callId;
+            full.enter();
+        }
         full.render(e);
         talk.setVisibility(live ? View.VISIBLE : View.GONE);
         speaker.setVisibility(live ? View.VISIBLE : View.GONE);
