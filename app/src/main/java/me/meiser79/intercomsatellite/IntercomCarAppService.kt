@@ -76,10 +76,10 @@ private fun startCall(context: CarContext, peerId: String) {
     val service = IntercomService.instance
     val e = service?.engine ?: return
     // The kiosks are kept by address; the call list knows them by ID.
-    val p = e.peers.values.firstOrNull { it.id == peerId }
+    val p = Peers.ready(e, peerId)
     when {
         e.active() -> toast(context, context.getString(R.string.toast_finish_call_first))
-        p == null || !p.ready ->
+        p == null ->
             toast(context, context.getString(R.string.toast_peer_unreachable))
         // Only the app on the phone can ask for the microphone.
         context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) !=
