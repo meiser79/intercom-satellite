@@ -345,10 +345,6 @@
                         layout="@layout/item_setting_row" />
 
                     <include
-                        android:id="@+id/row_phone"
-                        layout="@layout/item_setting_row" />
-
-                    <include
                         android:id="@+id/row_battery"
                         layout="@layout/item_setting_row" />
 

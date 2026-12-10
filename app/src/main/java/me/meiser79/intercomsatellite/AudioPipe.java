@@ -60,9 +60,28 @@ final class AudioPipe {
         AudioDeviceInfo.TYPE_WIRED_HEADPHONES
     };
 
-    synchronized void telecomManaged(boolean on) {
-        if (running) throw new IllegalStateException("Audio already running");
-        managed = on;
+    /** Takes the call's audio where it should go, while Android's Telecom holds the call. */
+    interface Router {
+        /** One of EARPIECE, SPEAKER and HEADSET. */
+        void route(int where);
+    }
+
+    static final int EARPIECE = 0, SPEAKER = 1, HEADSET = 2;
+    private volatile Router router;
+
+    /**
+     * Telecom holds the call, or no longer: audio started after leaves focus, mode and route to
+     * it, as Telecom asks, and only says where the call should play.
+     */
+    void router(Router r) {
+        router = r;
+    }
+
+    /** Where Telecom plays the call now: whether that is the earpiece. */
+    void routedTo(boolean ear) {
+        if (!managed || ear == earpiece) return;
+        earpiece = ear;
+        sink.routed();
     }
 
     volatile boolean microphoneAvailable;
@@ -84,6 +103,7 @@ final class AudioPipe {
         microphoneAvailable = false;
         microphoneProblem = "";
         startupStep = "audio focus";
+        managed = router != null;
         AudioAttributes attr =
                 new AudioAttributes.Builder()
                         .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
@@ -108,15 +128,14 @@ final class AudioPipe {
                 throw new Exception("Audio is busy");
             startupStep = "audio mode";
             manager.setMode(AudioManager.MODE_IN_COMMUNICATION);
-            try {
-                speaker(!microphone && !headsetConnected());
-            } catch (RuntimeException ex) {
-                diagnostics.error("Speaker selection (optional)", ex);
-            }
-            manager.registerAudioDeviceCallback(
-                    devices, new Handler(Looper.getMainLooper()));
-            watchingDevices = true;
         }
+        try {
+            speaker(!microphone && !headsetConnected());
+        } catch (RuntimeException ex) {
+            diagnostics.error("Speaker selection (optional)", ex);
+        }
+        manager.registerAudioDeviceCallback(devices, new Handler(Looper.getMainLooper()));
+        watchingDevices = true;
         startupStep = "playback";
         AudioFormat format =
                 new AudioFormat.Builder()
@@ -311,7 +330,11 @@ final class AudioPipe {
 
     /** Speaker when requested, otherwise a connected headset, otherwise the earpiece. */
     private void route() {
-        if (managed) return;
+        if (managed) {
+            Router r = router;
+            if (r != null) r.route(speakerOn ? SPEAKER : headset() != null ? HEADSET : EARPIECE);
+            return;
+        }
         try {
             AudioDeviceInfo target = speakerOn ? null : headset();
             if (target == null) {

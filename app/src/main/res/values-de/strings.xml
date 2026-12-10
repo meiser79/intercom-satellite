@@ -10,7 +10,6 @@
     <string name="done">Fertig</string>
     <string name="later">Später</string>
     <string name="end">Beenden</string>
-    <string name="open_settings">Einstellungen öffnen</string>
     <string name="open_setting">Einstellung öffnen</string>
     <string name="nav_back">Zurück</string>
     <string name="fallback_kiosk">Kiosk</string>
@@ -30,8 +29,6 @@
     <string name="dnd_until_manual">Bis du es ausschaltest</string>
     <string name="dnd_until_time">Bis %s</string>
     <string name="dnd_snooze">Nicht stören für …</string>
-    <string name="phone_dialog_title">Intercom als Telefonkonto</string>
-    <string name="phone_dialog_message">Aktiviere im nächsten Bildschirm Intercom Satellite bei den Anrufkonten. Je nach Samsung-Version heißt der Bereich „Anrufkonten“ oder „Zusätzliche Anrufdienste“. Deine normale SIM bleibt unverändert.</string>
     <string name="kiosks_title">Kiosks</string>
     <string name="refresh_kiosks">Geräte aktualisieren</string>
     <string name="empty_off_title">Intercom einschalten</string>
@@ -101,9 +98,6 @@
     <string name="timer_zero">00:00</string>
     <string name="level_meter">Sprachpegel</string>
     <string name="trust_certificate">Zertifikat des Kiosks bestätigen</string>
-    <string name="phone_hint_ringing">Nimm den Anruf in der Telefon-App an. Die Anrufanzeige findest du auch in den Benachrichtigungen.</string>
-    <string name="phone_hint_no_mic">Das Mikrofon ist nicht verfügbar. Du kannst zuhören.</string>
-    <string name="phone_hint_active">Du telefonierst über deine Telefon-App. Dort kannst du das Mikrofon stummschalten und zwischen Hörer, Lautsprecher und verbundenem Headset wechseln.</string>
     <string name="mic_unavailable_hint">Du kannst zuhören. Das Mikrofon konnte nicht gestartet werden.</string>
     <string name="hint_handsfree_on">Freisprechen ist aktiv</string>
     <string name="hint_muted">Dein Mikrofon ist stumm</string>
@@ -128,7 +122,6 @@
     <string name="end_call_confirm">Gespräch beenden?</string>
     <string name="keep_talking">Weiter sprechen</string>
     <string name="msg_call_declined">Anruf abgelehnt</string>
-    <string name="msg_hung_up_phone">In Intercom Satellite aufgelegt</string>
     <string name="msg_call_ended">Gespräch beendet</string>
     <string name="settings_title">Einstellungen</string>
     <string name="section_connection">VERBINDUNG</string>
@@ -183,20 +176,14 @@
     <string name="setting_announcements_hint">Wenn ausgeschaltet, dürfen Einzelanrufe weiterhin klingeln. Ruhezeiten und Nicht stören gelten zusätzlich.</string>
     <string name="setting_boot">Nach Neustart erreichbar</string>
     <string name="setting_boot_hint">Startet nach dem ersten Entsperren, wenn Intercom zuvor eingeschaltet war.</string>
-    <string name="row_phone">Telefonkonto</string>
     <string name="row_battery">Empfang im Hintergrund</string>
     <string name="row_quiet">Ruhezeiten und Ausnahmen</string>
     <string name="row_fullscreen">Anrufe auf dem Sperrbildschirm</string>
     <string name="row_theme">Design</string>
-    <string name="state_active">Aktiv</string>
-    <string name="state_not_set_up">Nicht eingerichtet</string>
     <string name="state_optimized">Akkuoptimierung aktiv</string>
     <string name="state_off">Aus</string>
     <string name="battery_title">Im Hintergrund erreichbar</string>
     <string name="battery_message">Erlaube uneingeschränkte Akkunutzung, damit Android den Empfang bei ausgeschaltetem Display möglichst nicht unterbricht. Die aktive Erreichbarkeit verbraucht zusätzlich Akku.</string>
-    <string name="setup_phone_title">Anrufe in der Telefon-App</string>
-    <string name="setup_phone_message">Kiosk-Anrufe können in der Telefon-App von Android klingeln, mit ihrem Anrufbildschirm, der Anrufliste und der Bedienung über Headset, Auto oder Uhr. Das lässt sich auch später in den Einstellungen einrichten.</string>
-    <string name="setup_phone_action">Einrichten</string>
     <string name="fullscreen_message">Erlaube Vollbild-Benachrichtigungen, damit Kiosk-Anrufe bei gesperrtem Telefon den ganzen Bildschirm füllen.</string>
     <string name="state_not_allowed">Nicht erlaubt</string>
     <string name="quiet_enabled">Ruhezeiten aktiv</string>
@@ -244,9 +231,6 @@
     <string name="toast_mic_start_failed">Mikrofon konnte nicht gestartet werden</string>
     <string name="toast_mic_permission_denied">Zum Sprechen bitte den Mikrofonzugriff erlauben.</string>
     <string name="toast_notifications_denied">Ohne Benachrichtigungen sind eingehende Anrufe im Hintergrund nicht sichtbar.</string>
-    <string name="toast_phone_permission_denied">Diese Android-Version benötigt die Telefonberechtigung, um das aktivierte Anrufkonto zu prüfen.</string>
-    <string name="toast_phone_register_failed">Die Telefon-App konnte das Intercom-Konto nicht registrieren.</string>
-    <string name="toast_phone_open_manually">Öffne Telefon → Einstellungen → Anrufkonten und aktiviere Intercom Satellite.</string>
     <string name="toast_start_failed">Start nicht möglich: %s</string>
     <string name="toast_enable_intercom">Bitte Intercom einschalten.</string>
     <string name="toast_no_peer_ready">Kein Kiosk ist erreichbar.</string>
@@ -307,7 +291,6 @@
     <string name="notif_starting">Wird gestartet …</string>
     <string name="err_key_missing">Bitte zuerst den Intercom-Schlüssel eintragen.</string>
     <string name="notif_call_active">Gespräch aktiv</string>
-    <string name="notif_phone_call_active">Telefonat aktiv</string>
     <string name="notif_turn_off">Ausschalten</string>
     <string name="notif_incoming_call">Intercom-Anruf</string>
     <string name="notif_reachable">Im Netzwerk erreichbar</string>
@@ -319,14 +302,6 @@
     <string name="status_android_dnd">Nicht stören (Android)</string>
     <string name="notif_android_dnd_active">„Nicht stören“ von Android ist aktiv</string>
     <string name="notif_quiet_active">Ruhezeit ist aktiv</string>
-    <string name="phone_account_description">Kiosk-Anrufe</string>
-    <string name="err_phone_display">Android kann diesen Anruf gerade nicht anzeigen</string>
-    <string name="err_confirm_cert_phone">Bitte das Kiosk-Zertifikat in Intercom Satellite bestätigen und erneut anrufen</string>
-    <string name="err_android_audio_denied">Android hat Audio für den Anruf nicht freigegeben</string>
-    <string name="err_mic_blocked">Android hat den Mikrofonstart blockiert. Mikrofonzugriff in Intercom Satellite prüfen.</string>
-    <string name="msg_hung_up_in_phone_app">In Telefon-App aufgelegt</string>
-    <string name="msg_phone_call_cancelled">Telefonanruf abgebrochen</string>
-    <string name="err_outgoing_unsupported">Bitte den Kiosk in Intercom Satellite anrufen.</string>
     <string name="error_group_name">Bitte einen Gruppennamen mit 1–40 Zeichen eingeben.</string>
     <string name="error_group_exists">Dieser Gruppenname ist bereits vergeben.</string>
     <plurals name="ann_progress">
@@ -334,7 +309,6 @@
         <item quantity="other">%1$d von %2$d Kiosks verbunden</item>
     </plurals>
     <string name="err_visibility_failed">Automatische Sichtbarkeit fehlgeschlagen. App neu starten.</string>
-    <string name="err_interrupted_phone">Durch ein anderes Telefonat unterbrochen</string>
     <string name="err_interrupted_call">Durch einen anderen Anruf unterbrochen</string>
     <string name="err_no_kiosk_connected">Kein Kiosk verbunden</string>
     <string name="via_relay">Über Home Assistant</string>

@@ -10,7 +10,6 @@
     <string name="done">Done</string>
     <string name="later">Later</string>
     <string name="end">End</string>
-    <string name="open_settings">Open settings</string>
     <string name="open_setting">Open setting</string>
     <string name="nav_back">Back</string>
     <string name="fallback_kiosk">Kiosk</string>
@@ -30,8 +29,6 @@
     <string name="dnd_until_manual">Until you turn it off</string>
     <string name="dnd_until_time">Until %s</string>
     <string name="dnd_snooze">Do not disturb for …</string>
-    <string name="phone_dialog_title">Intercom as a phone account</string>
-    <string name="phone_dialog_message">On the next screen, enable Intercom Satellite under call accounts. Depending on your device, this section is called “Calling accounts” or “Additional calling services”. Your regular SIM stays unchanged.</string>
     <string name="kiosks_title">Kiosks</string>
     <string name="refresh_kiosks">Refresh devices</string>
     <string name="empty_off_title">Turn on Intercom</string>
@@ -101,9 +98,6 @@
     <string name="timer_zero">00:00</string>
     <string name="level_meter">Voice level</string>
     <string name="trust_certificate">Confirm the kiosk’s certificate</string>
-    <string name="phone_hint_ringing">Answer the call in your phone app. You can also find the call alert in your notifications.</string>
-    <string name="phone_hint_no_mic">The microphone is unavailable. You can listen.</string>
-    <string name="phone_hint_active">You are on a call through your phone app. There you can mute the microphone and switch between earpiece, speaker and a connected headset.</string>
     <string name="mic_unavailable_hint">You can listen. The microphone could not be started.</string>
     <string name="hint_handsfree_on">Hands-free is on</string>
     <string name="hint_muted">Your microphone is muted</string>
@@ -128,7 +122,6 @@
     <string name="end_call_confirm">End the call?</string>
     <string name="keep_talking">Keep talking</string>
     <string name="msg_call_declined">Call declined</string>
-    <string name="msg_hung_up_phone">Hung up in Intercom Satellite</string>
     <string name="msg_call_ended">Call ended</string>
     <string name="settings_title">Settings</string>
     <string name="section_connection">CONNECTION</string>
@@ -183,20 +176,14 @@
     <string name="setting_announcements_hint">When off, individual calls can still ring. Quiet hours and Do not disturb still apply.</string>
     <string name="setting_boot">Reachable after restart</string>
     <string name="setting_boot_hint">Starts after the first unlock if Intercom was turned on before.</string>
-    <string name="row_phone">Phone account</string>
     <string name="row_battery">Background reception</string>
     <string name="row_quiet">Quiet hours and exceptions</string>
     <string name="row_fullscreen">Calls on the lock screen</string>
     <string name="row_theme">Theme</string>
-    <string name="state_active">Active</string>
-    <string name="state_not_set_up">Not set up</string>
     <string name="state_optimized">Battery optimization on</string>
     <string name="state_off">Off</string>
     <string name="battery_title">Reachable in the background</string>
     <string name="battery_message">Allow unrestricted battery use so Android is less likely to interrupt reception while the screen is off. Staying reachable uses additional battery.</string>
-    <string name="setup_phone_title">Calls in the phone app</string>
-    <string name="setup_phone_message">Kiosk calls can ring in Android\'s phone app, with its call screen, call log and headset, car or watch controls. You can set this up later in Settings too.</string>
-    <string name="setup_phone_action">Set up</string>
     <string name="fullscreen_message">Allow full-screen notifications so kiosk calls fill the screen while the phone is locked.</string>
     <string name="state_not_allowed">Not allowed</string>
     <string name="quiet_enabled">Quiet hours on</string>
@@ -244,9 +231,6 @@
     <string name="toast_mic_start_failed">The microphone could not be started</string>
     <string name="toast_mic_permission_denied">Please allow microphone access to talk.</string>
     <string name="toast_notifications_denied">Without notifications, incoming calls are not visible in the background.</string>
-    <string name="toast_phone_permission_denied">This Android version needs the phone permission to check whether the call account is enabled.</string>
-    <string name="toast_phone_register_failed">The phone app could not register the Intercom account.</string>
-    <string name="toast_phone_open_manually">Open Phone → Settings → Calling accounts and enable Intercom Satellite.</string>
     <string name="toast_start_failed">Could not start: %s</string>
     <string name="toast_enable_intercom">Please turn on Intercom.</string>
     <string name="toast_no_peer_ready">No kiosk is reachable.</string>
@@ -307,7 +291,6 @@
     <string name="notif_starting">Starting …</string>
     <string name="err_key_missing">Please enter the intercom key first.</string>
     <string name="notif_call_active">Call in progress</string>
-    <string name="notif_phone_call_active">Phone call in progress</string>
     <string name="notif_turn_off">Turn off</string>
     <string name="notif_incoming_call">Intercom call</string>
     <string name="notif_reachable">Reachable on the network</string>
@@ -319,14 +302,6 @@
     <string name="status_android_dnd">Do not disturb (Android)</string>
     <string name="notif_android_dnd_active">Android\'s Do not disturb is on</string>
     <string name="notif_quiet_active">Quiet hours are on</string>
-    <string name="phone_account_description">Kiosk calls</string>
-    <string name="err_phone_display">Android cannot show this call right now</string>
-    <string name="err_confirm_cert_phone">Please confirm the kiosk certificate in Intercom Satellite and call again</string>
-    <string name="err_android_audio_denied">Android did not grant audio for the call</string>
-    <string name="err_mic_blocked">Android blocked the microphone. Check microphone access for Intercom Satellite.</string>
-    <string name="msg_hung_up_in_phone_app">Hung up in the phone app</string>
-    <string name="msg_phone_call_cancelled">Phone call cancelled</string>
-    <string name="err_outgoing_unsupported">Please call the kiosk from within Intercom Satellite.</string>
     <string name="error_group_name">Please enter a group name with 1–40 characters.</string>
     <string name="error_group_exists">This group name is already in use.</string>
     <plurals name="ann_progress">
@@ -334,7 +309,6 @@
         <item quantity="other">%1$d of %2$d kiosks connected</item>
     </plurals>
     <string name="err_visibility_failed">Automatic visibility failed. Restart the app.</string>
-    <string name="err_interrupted_phone">Interrupted by another phone call</string>
     <string name="err_interrupted_call">Interrupted by another call</string>
     <string name="err_no_kiosk_connected">No kiosk connected</string>
     <string name="via_relay">Via Home Assistant</string>

@@ -228,7 +228,6 @@ final class CallPanel {
     void render(Engine e) {
         boolean ringing = e.state.equals("ringing");
         boolean live = e.state.equals("in_call") || e.state.equals("broadcasting");
-        boolean phone = e.phoneManaged;
 
         tag.setText(
                 ringing
@@ -254,9 +253,9 @@ final class CallPanel {
         trust.setVisibility(
                 e.peer != null && !e.peer.candidatePin.isEmpty() ? View.VISIBLE : View.GONE);
 
-        accept.setVisibility(!phone && ringing ? View.VISIBLE : View.GONE);
+        accept.setVisibility(ringing ? View.VISIBLE : View.GONE);
         boolean cameraUsable = e.peerVideo && !e.broadcast && e.cameraReady();
-        acceptVideo.setVisibility(!phone && ringing && cameraUsable ? View.VISIBLE : View.GONE);
+        acceptVideo.setVisibility(ringing && cameraUsable ? View.VISIBLE : View.GONE);
         boolean callUnderway =
                 e.state.equals("calling") || e.state.equals("connecting") || e.state.equals("in_call");
         camera.setVisibility(callUnderway && cameraUsable ? View.VISIBLE : View.GONE);
@@ -271,38 +270,26 @@ final class CallPanel {
         camera.setContentDescription(cameraLabel);
         camera.setTooltipText(cameraLabel);
         renderVideo(e);
-        full.mic.setVisibility(!phone && live ? View.VISIBLE : View.GONE);
-        full.speaker.setVisibility(!phone && live ? View.VISIBLE : View.GONE);
+        full.mic.setVisibility(live ? View.VISIBLE : View.GONE);
+        full.speaker.setVisibility(live ? View.VISIBLE : View.GONE);
         full.camera.setVisibility(camera.getVisibility());
         full.camera.setChecked(e.cameraOn);
         full.camera.setContentDescription(cameraLabel);
         full.camera.setTooltipText(cameraLabel);
         full.switchCamera.setVisibility(switchCamera.getVisibility());
         full.render(e);
-        talk.setVisibility(!phone && live ? View.VISIBLE : View.GONE);
-        speaker.setVisibility(!phone && live ? View.VISIBLE : View.GONE);
-        pushToTalk.setVisibility(!phone && live ? View.VISIBLE : View.GONE);
+        talk.setVisibility(live ? View.VISIBLE : View.GONE);
+        speaker.setVisibility(live ? View.VISIBLE : View.GONE);
+        pushToTalk.setVisibility(live ? View.VISIBLE : View.GONE);
         controls.setVisibility(
                 camera.getVisibility() == View.VISIBLE || speaker.getVisibility() == View.VISIBLE
                         ? View.VISIBLE
                         : View.GONE);
-        hint.setVisibility(phone || live ? View.VISIBLE : View.GONE);
+        hint.setVisibility(live ? View.VISIBLE : View.GONE);
 
-        if (phone) {
-            hint.setText(
-                    ringing
-                            ? R.string.phone_hint_ringing
-                            : !e.audio.microphoneAvailable && e.state.equals("in_call")
-                                    ? R.string.phone_hint_no_mic
-                                    : R.string.phone_hint_active);
-        } else if (live) {
-            updateTalk(e);
-        }
+        if (live) updateTalk(e);
 
-        if (phone) {
-            decline.setText(ringing ? R.string.decline : R.string.end_call);
-            finishReason = ringing ? R.string.msg_call_declined : R.string.msg_hung_up_phone;
-        } else if (ringing) {
+        if (ringing) {
             decline.setText(R.string.decline);
             finishReason = R.string.msg_call_declined;
         } else if (live) {

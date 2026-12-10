@@ -10,9 +10,8 @@ import java.util.Objects;
 
 /**
  * The video hardware of a call: this device's camera and the decoder for the other side's picture.
- * Two screens can show a call, the app's call screen and the Android phone app; each hands over
- * its surfaces as they come and go, and the phone app's win while it has them. The call itself
- * lives in {@link Engine}.
+ * The call screen, the picture-in-picture window and full screen hand over their surfaces as they
+ * come and go. The call itself lives in {@link Engine}.
  */
 class VideoPipe {
     interface Sink {
@@ -29,19 +28,19 @@ class VideoPipe {
     }
 
     /**
-     * Who hands over a surface: the call screen, the phone app, the picture-in-picture window, or
-     * the call in full screen. The first of phone app, picture-in-picture, full screen and call
-     * screen that has one shows the picture.
+     * Who hands over a surface: the call screen, the picture-in-picture window, or the call in
+     * full screen. The first of picture-in-picture, full screen and call screen that has one shows
+     * the picture.
      */
-    static final int APP = 0, PHONE = 1, PIP = 2, FULL = 3;
+    static final int APP = 0, PIP = 1, FULL = 2;
 
     private final Context context;
     private final Sink sink;
     private CameraSender camera;
     private VideoDecoder far;
-    private final Surface[] farSurfaces = new Surface[4];
-    /** A SurfaceTexture (app) or a Surface (phone app). */
-    private final Object[] selfWindows = new Object[4];
+    private final Surface[] farSurfaces = new Surface[3];
+    /** A SurfaceTexture each. */
+    private final Object[] selfWindows = new Object[3];
     private Object selfWindow;
     private Surface farSurface;
     private int rotation;
@@ -98,7 +97,7 @@ class VideoPipe {
                                 sink.failed(message);
                             }
                         });
-        if (selfWindow != null) camera.preview(selfWindow, selfWindow == selfWindows[PHONE]);
+        if (selfWindow != null) camera.preview(selfWindow);
     }
 
     void stopCamera() {
@@ -113,10 +112,9 @@ class VideoPipe {
     }
 
     /**
-     * The camera the phone app picked, or null for the front one. A running camera restarts on
-     * the new one.
+     * The camera to use, null for the front one. A running camera restarts on the new one.
      */
-    void useCamera(String id, String quality) {
+    private void useCamera(String id, String quality) {
         boolean restart;
         synchronized (this) {
             if (Objects.equals(id, cameraId)) return;
@@ -227,11 +225,11 @@ class VideoPipe {
             selfWindow = next;
             current = camera;
         }
-        if (current != null) current.preview(next, next != null && next == selfWindows[PHONE]);
+        if (current != null) current.preview(next);
     }
 
     private static <T> T first(T[] by) {
-        for (int source : new int[] {PHONE, PIP, FULL, APP})
+        for (int source : new int[] {PIP, FULL, APP})
             if (by[source] != null) return by[source];
         return null;
     }

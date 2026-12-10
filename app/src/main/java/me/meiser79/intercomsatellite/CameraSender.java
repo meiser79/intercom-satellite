@@ -108,7 +108,6 @@ final class CameraSender {
     private volatile int width, height;
     private long lastEncodedNs;
     private Object preview;
-    private boolean stretched;
     private final String cameraId;
     private boolean stopped;
 
@@ -145,17 +144,12 @@ final class CameraSender {
     /**
      * The self view, a SurfaceTexture or a Surface, or null when it is not on screen. Returns once
      * the camera no longer draws into the previous one, so its owner can release it right after.
-     * A stretched view, the phone app's, gets the whole picture upright in the phone's natural
-     * orientation, squeezed into its buffer: the phone app sizes that buffer from {@link
-     * PhoneVideo}'s landscape camera size, stretches it back to the picture's shape on screen and
-     * turns it with the phone itself.
      */
-    void preview(Object next, boolean stretched) {
+    void preview(Object next) {
         CountDownLatch done = new CountDownLatch(1);
         gl.post(
                 () -> {
                     try {
-                        this.stretched = stretched;
                         if (stopped || next == preview) return;
                         releasePreview();
                         preview = next;
@@ -606,7 +600,7 @@ final class CameraSender {
             EGL14.eglSwapBuffers(display, encoderSurface);
         }
         if (previewSurface != EGL14.EGL_NO_SURFACE) {
-            // The view decides its own size: the app's corner or the phone app's preview.
+            // The view decides its own size.
             EGL14.eglQuerySurface(display, previewSurface, EGL14.EGL_WIDTH, previewSize, 0);
             EGL14.eglQuerySurface(display, previewSurface, EGL14.EGL_HEIGHT, previewSize, 1);
             if (previewSize[0] > 0 && previewSize[1] > 0) {
@@ -614,9 +608,9 @@ final class CameraSender {
                         previewSurface,
                         previewSize[0],
                         previewSize[1],
-                        stretched ? previewSize[0] : contentWidth,
-                        stretched ? previewSize[1] : contentHeight,
-                        stretched ? 0 : rotation,
+                        contentWidth,
+                        contentHeight,
+                        rotation,
                         false,
                         true);
                 EGL14.eglSwapBuffers(display, previewSurface);

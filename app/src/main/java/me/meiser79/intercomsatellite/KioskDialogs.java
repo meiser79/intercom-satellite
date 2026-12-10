@@ -143,11 +143,6 @@ final class KioskDialogs {
         String[] ringtone = {config.ringtone(p.id)};
         MaterialButton ringtoneButton = content.findViewById(R.id.ringtone_button);
         ringtoneButton.setText(ringtoneTitle(ringtone[0]));
-        // With the phone app ringing, Android plays its own ringtone and ignores this one.
-        if (PhoneIntegration.ready(activity)) {
-            ringtoneButton.setVisibility(View.GONE);
-            content.findViewById(R.id.ringtone_label).setVisibility(View.GONE);
-        }
         ringtonePicked =
                 data -> {
                     ringtone[0] = Ringtones.picked(data, Ringtones.appFallback(config));

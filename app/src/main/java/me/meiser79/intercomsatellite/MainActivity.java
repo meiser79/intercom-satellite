@@ -250,7 +250,6 @@ public final class MainActivity extends AppCompatActivity
     protected void onResume() {
         super.onResume();
         KioskWidget.refreshAll(this);
-        PhoneIntegration.register(this);
         checklistPending = true;
         invalidate();
         resumed = true;
@@ -271,10 +270,9 @@ public final class MainActivity extends AppCompatActivity
 
     @Override
     protected void onStop() {
-        // The camera only sends while a call screen is visible; turning the phone keeps it on, and
-        // in a call the phone app shows, that app's screen decides.
+        // The camera only sends while a call screen is visible; turning the phone keeps it on.
         Engine e = engine();
-        if (e != null && e.cameraOn && !e.phoneManaged && !isChangingConfigurations())
+        if (e != null && e.cameraOn && !isChangingConfigurations())
             e.camera(false);
         super.onStop();
     }
@@ -311,7 +309,7 @@ public final class MainActivity extends AppCompatActivity
      * phone's camera without one, and closes when the call ends.
      */
     private void syncPip(Engine e) {
-        boolean shown = e != null && e.active() && !e.phoneManaged;
+        boolean shown = e != null && e.active();
         boolean far = shown && e.farCamera && e.video.farShown;
         boolean self = shown && !far && e.cameraOn;
         boolean video = far || self;
@@ -385,7 +383,6 @@ public final class MainActivity extends AppCompatActivity
         f.append(e.state)
                 .append(e.callId)
                 .append(e.detail)
-                .append(e.phoneManaged)
                 .append(e.broadcast)
                 .append(e.announcementTitle)
                 .append(e.audio.microphoneAvailable)
@@ -666,14 +663,14 @@ public final class MainActivity extends AppCompatActivity
     @Override
     public void acceptCall() {
         Engine current = engine();
-        if (current == null || current.phoneManaged) return;
+        if (current == null) return;
         String expected = current.callId;
         permissions.requireMicrophone(
                 () -> {
                     IntercomService service = IntercomService.instance;
                     if (service == null || service.engine == null) return;
                     Engine e = service.engine;
-                    if (e.callId.equals(expected) && !e.phoneManaged) {
+                    if (e.callId.equals(expected)) {
                         service.microphone();
                         e.answer();
                     }
@@ -683,7 +680,7 @@ public final class MainActivity extends AppCompatActivity
     @Override
     public void acceptVideoCall() {
         Engine current = engine();
-        if (current == null || current.phoneManaged) return;
+        if (current == null) return;
         String expected = current.callId;
         permissions.requireMicrophone(
                 () ->
@@ -692,7 +689,7 @@ public final class MainActivity extends AppCompatActivity
                                     IntercomService service = IntercomService.instance;
                                     if (service == null || service.engine == null) return;
                                     Engine e = service.engine;
-                                    if (e.callId.equals(expected) && !e.phoneManaged) {
+                                    if (e.callId.equals(expected)) {
                                         service.microphone();
                                         e.answer(permissions.has(Manifest.permission.CAMERA));
                                     }

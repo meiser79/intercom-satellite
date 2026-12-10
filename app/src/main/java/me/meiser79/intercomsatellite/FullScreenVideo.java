@@ -100,7 +100,7 @@ final class FullScreenVideo {
 
     /** Whether the call has a picture to show in full screen. */
     static boolean possible(Engine e) {
-        return e != null && e.active() && !e.phoneManaged && (e.cameraOn || e.farCamera);
+        return e != null && e.active() && (e.cameraOn || e.farCamera);
     }
 
     void enter() {

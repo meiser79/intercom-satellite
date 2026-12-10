@@ -1,0 +1,321 @@
+package me.meiser79.intercomsatellite
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.graphics.drawable.Icon
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.telecom.DisconnectCause
+import android.telecom.PhoneAccount
+import android.telecom.TelecomManager
+import androidx.core.telecom.CallAttributesCompat
+import androidx.core.telecom.CallControlScope
+import androidx.core.telecom.CallEndpointCompat
+import androidx.core.telecom.CallsManager
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.launch
+
+/**
+ * The calls with kiosks as Android calls, through Core-Telecom: Bluetooth headsets, cars, Android
+ * Auto and watches show them and can answer, mute and hang up. The app still rings and shows each
+ * call itself; Telecom holds its state and plays its audio where it belongs. Announcements stay
+ * out of it. IntercomService calls everything here on the main thread.
+ */
+internal class TelecomCalls(private val service: IntercomService) : AudioPipe.Router {
+    private val manager = CallsManager(service)
+    private val scope = MainScope()
+    private var registered = false
+    private var call: Held? = null
+
+    /** A call Telecom would not take, so it is not offered again. */
+    private var refused = ""
+
+    /** A call Telecom holds, and what is known of it there. */
+    private inner class Held(val id: String, val engine: Engine, val incoming: Boolean) {
+        /** What to tell Telecom, in order, once it holds the call. */
+        val commands = Channel<suspend CallControlScope.() -> Unit>(Channel.UNLIMITED)
+        var job: Job? = null
+
+        /** Answered or connected in Telecom, here or on a headset, car or watch. */
+        var active = false
+
+        /** Ended in Telecom, or ending. */
+        var over = false
+        var endpoints: List<CallEndpointCompat> = emptyList()
+        var endpoint: CallEndpointCompat? = null
+
+        /** Where the app wants the audio: AudioPipe.EARPIECE, SPEAKER or HEADSET; -1 for none. */
+        var wanted = -1
+
+        fun send(command: suspend CallControlScope.() -> Unit) {
+            commands.trySend(command)
+        }
+    }
+
+    /** Registers the app as one that places its own calls; done at start, as Android Auto asks. */
+    fun start() {
+        register()
+    }
+
+    private fun register(): Boolean {
+        if (registered) return true
+        return try {
+            manager.registerAppWithTelecom(
+                CallsManager.CAPABILITY_BASELINE or CallsManager.CAPABILITY_SUPPORTS_VIDEO_CALLING
+            )
+            registered = true
+            name()
+            true
+        } catch (e: Exception) {
+            service.engine?.diagnostics?.error("Android call registration", e)
+            false
+        }
+    }
+
+    /**
+     * Telecom names a self-managed account after its app, but when Core-Telecom registers the
+     * account anew it does not find the app and falls back to the package name, which Android Auto
+     * shows under the call. Changing the account once more, Telecom finds it. The account is
+     * written as Core-Telecom writes it from Android 14 on, with the app's icon; before, Core-Telecom
+     * works through its own connection service and the account stays as it is.
+     */
+    private fun name() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return
+        try {
+            val telecom = service.getSystemService(TelecomManager::class.java) ?: return
+            for (handle in telecom.ownSelfManagedPhoneAccounts)
+                telecom.registerPhoneAccount(
+                    PhoneAccount.builder(handle, service.getString(R.string.app_name))
+                        .setCapabilities(
+                            PhoneAccount.CAPABILITY_SELF_MANAGED or
+                                PhoneAccount.CAPABILITY_SUPPORTS_TRANSACTIONAL_OPERATIONS or
+                                PhoneAccount.CAPABILITY_VIDEO_CALLING or
+                                PhoneAccount.CAPABILITY_SUPPORTS_VIDEO_CALLING
+                        )
+                        .setExtras(Bundle().apply { putBoolean(CORE_TELECOM_ACCOUNT, true) })
+                        .setIcon(Icon.createWithResource(service, R.mipmap.ic_launcher))
+                        .build()
+                )
+        } catch (e: Exception) {
+            service.engine?.diagnostics?.error("Android call account name", e)
+        }
+    }
+
+    /** Follows the call: a new one goes to Telecom, an answered one is set active, an ended one leaves. */
+    fun sync(e: Engine) {
+        val live = e.active() && !e.broadcast && e.callId.isNotEmpty()
+        call?.let { held ->
+            if (!live || held.id != e.callId || held.engine !== e) end(held, cause(held, e))
+        }
+        if (live && call == null && e.callId != refused &&
+            (e.state == "ringing" || e.state == "calling")
+        ) begin(e)
+        val held = call ?: return
+        if (held.active || held.over) return
+        val connected =
+            if (held.incoming) e.state == "connecting" || e.state == "in_call"
+            else e.state == "in_call"
+        if (!connected) return
+        held.active = true
+        val type = callType(e)
+        held.send {
+            if (held.incoming) answer(type) else setActive()
+            applyRoute(held)
+        }
+    }
+
+    /** Ends the call in Telecom, as the service stops. */
+    fun close() {
+        call?.let { end(it, DisconnectCause.LOCAL) }
+        scope.launch {
+            delay(END_MS)
+            scope.cancel()
+        }
+    }
+
+    private fun callType(e: Engine) =
+        if (e.peerVideo) CallAttributesCompat.CALL_TYPE_VIDEO_CALL
+        else CallAttributesCompat.CALL_TYPE_AUDIO_CALL
+
+    private fun begin(e: Engine) {
+        if (!register()) {
+            refused = e.callId
+            return
+        }
+        val name = e.peer?.let { e.config.display(it) } ?: service.getString(R.string.fallback_kiosk)
+        val held = Held(e.callId, e, e.state == "ringing")
+        call = held
+        e.audio.router(this)
+        service.phoneCall(true)
+        val attributes =
+            CallAttributesCompat(
+                displayName = name,
+                // Some call logs keep only the dialable part of a plain name, but a SIP address
+                // with a host whole.
+                address = Uri.fromParts("sip", "$name@Intercom", null),
+                direction =
+                    if (held.incoming) CallAttributesCompat.DIRECTION_INCOMING
+                    else CallAttributesCompat.DIRECTION_OUTGOING,
+                callType = callType(e),
+                callCapabilities = 0,
+                // Kiosk calls stay out of the phone app's call log; the app keeps its own.
+                isLogExcluded = true,
+            )
+        e.diagnostics.event("Call handed to Android")
+        held.job =
+            scope.launch {
+                try {
+                    manager.addCall(
+                        attributes,
+                        onAnswer = { answered(held) },
+                        onDisconnect = { disconnected(held) },
+                        onSetActive = {},
+                        // Another call takes over, such as one on the SIM: this one stops talking.
+                        onSetInactive = { held.engine.telecomMute(true) },
+                    ) {
+                        if (call === held) service.callAdded()
+                        launch { for (command in held.commands) command() }
+                        launch {
+                            currentCallEndpoint.collect {
+                                held.endpoint = it
+                                reportRoute(held)
+                            }
+                        }
+                        launch {
+                            availableEndpoints.collect {
+                                held.endpoints = it
+                                applyRoute(held)
+                            }
+                        }
+                        launch {
+                            isMuted.drop(1).distinctUntilChanged().collect {
+                                held.engine.telecomMute(it)
+                            }
+                        }
+                    }
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (x: Exception) {
+                    e.diagnostics.error("Android call", x)
+                    if (call === held) {
+                        call = null
+                        refused = held.id
+                        e.audio.router(null)
+                        service.phoneCall(false)
+                    }
+                }
+            }
+    }
+
+    /** Answered on a headset, car or watch. */
+    private fun answered(held: Held) {
+        val e = held.engine
+        check(call === held && e.callId == held.id && e.state == "ringing") { "Call gone" }
+        // Answering needs the microphone; without the permission only the app can ask for it.
+        check(
+            service.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+        ) { "No microphone permission" }
+        held.active = true
+        service.microphone()
+        e.answerRemotely()
+    }
+
+    /** Declined or hung up on a headset, car or watch. */
+    private fun disconnected(held: Held) {
+        held.over = true
+        val e = held.engine
+        if (e.callId == held.id && e.active())
+            e.finish(
+                e.msg.get(
+                    if (e.state == "ringing") R.string.msg_call_declined
+                    else R.string.msg_call_ended
+                ),
+                true,
+            )
+        scope.launch { held.job?.cancel() }
+    }
+
+    private fun end(held: Held, cause: Int) {
+        call = null
+        held.engine.audio.router(null)
+        service.phoneCall(false)
+        if (held.over) {
+            held.job?.cancel()
+            return
+        }
+        held.over = true
+        held.send {
+            disconnect(DisconnectCause(cause))
+            held.job?.cancel()
+        }
+        // Also when Telecom never took the call.
+        scope.launch {
+            delay(END_MS)
+            held.job?.cancel()
+        }
+    }
+
+    /** Why the call ended, as Telecom names it; only a missed call gets the missed-call notice. */
+    private fun cause(held: Held, e: Engine): Int {
+        val missed = e.msg.get(R.string.msg_call_missed)
+        val declined = e.msg.get(R.string.msg_call_declined)
+        return when {
+            held.incoming && !held.active ->
+                when {
+                    !e.endedLocally || e.detail == missed -> DisconnectCause.MISSED
+                    e.detail == declined -> DisconnectCause.REJECTED
+                    else -> DisconnectCause.LOCAL
+                }
+            e.endedLocally -> DisconnectCause.LOCAL
+            else -> DisconnectCause.REMOTE
+        }
+    }
+
+    /** Where the app wants the call to play; called by AudioPipe from any thread. */
+    override fun route(where: Int) {
+        scope.launch {
+            val held = call ?: return@launch
+            held.wanted = where
+            applyRoute(held)
+            reportRoute(held)
+        }
+    }
+
+    /** Asks Telecom for the endpoint the app wants, once the call is live there. */
+    private fun applyRoute(held: Held) {
+        if (!held.active || held.wanted < 0) return
+        val types =
+            when (held.wanted) {
+                AudioPipe.SPEAKER -> listOf(CallEndpointCompat.TYPE_SPEAKER)
+                AudioPipe.HEADSET ->
+                    listOf(CallEndpointCompat.TYPE_BLUETOOTH, CallEndpointCompat.TYPE_WIRED_HEADSET)
+                else -> listOf(CallEndpointCompat.TYPE_EARPIECE)
+            }
+        val target =
+            types.firstNotNullOfOrNull { type -> held.endpoints.firstOrNull { it.type == type } }
+                ?: return
+        if (held.endpoint?.identifier == target.identifier) return
+        held.send { requestEndpointChange(target) }
+    }
+
+    private fun reportRoute(held: Held) {
+        held.engine.audio.routedTo(held.endpoint?.type == CallEndpointCompat.TYPE_EARPIECE)
+    }
+
+    private companion object {
+        /** How long ending a call in Telecom may take before it is let go. */
+        const val END_MS = 6_000L
+
+        /** How Core-Telecom marks its account. */
+        const val CORE_TELECOM_ACCOUNT = "isCoreTelecomAccount"
+    }
+}

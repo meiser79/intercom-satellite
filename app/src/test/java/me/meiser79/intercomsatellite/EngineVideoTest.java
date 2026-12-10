@@ -153,12 +153,8 @@ public class EngineVideoTest {
         assertFalse(engine.camera(true));
     }
 
-    /** Answers in the phone app, against a kiosk that accepts the answer. */
-    interface Check {
-        void run() throws Exception;
-    }
-
-    void answerInPhoneApp(boolean withVideo, Check check) throws Exception {
+    @Test
+    public void answeringRemotelyLeavesTheCameraOff() throws Exception {
         okhttp3.mockwebserver.MockWebServer kiosk = new okhttp3.mockwebserver.MockWebServer();
         kiosk.enqueue(new okhttp3.mockwebserver.MockResponse().setBody("{\"ok\":true}"));
         kiosk.start();
@@ -174,46 +170,15 @@ public class EngineVideoTest {
                             "video",
                             Wire.obj("camera", true));
             engine.incoming(body, kioskWire.token("call-1", "kitchen"), "127.0.0.1");
-            engine.phoneManaged = true;
-            PhoneCallSession session =
-                    new PhoneCallSession(
-                            engine,
-                            "call-1",
-                            () -> {},
-                            new PhoneCallSession.Display() {
-                                public void accepted() {}
-
-                                public void closed(int cause) {}
-                            },
-                            true);
-            session.answer(withVideo);
+            engine.answerRemotely();
             assertEquals("connecting", engine.state);
             assertNotNull(kiosk.takeRequest(10, TimeUnit.SECONDS));
-            check.run();
+            assertFalse(engine.cameraOn);
+            assertTrue(engine.farCamera);
+            verify(video, never()).startCamera(anyString());
         } finally {
             kiosk.shutdown();
         }
-    }
-
-    @Test
-    public void answeringWithVideoInThePhoneAppTurnsTheCameraOn() throws Exception {
-        answerInPhoneApp(
-                true,
-                () -> {
-                    assertTrue(engine.cameraOn);
-                    verify(video).startCamera("medium");
-                });
-    }
-
-    @Test
-    public void answeringByVoiceInThePhoneAppLeavesTheCameraOff() throws Exception {
-        answerInPhoneApp(
-                false,
-                () -> {
-                    assertFalse(engine.cameraOn);
-                    assertTrue(engine.farCamera);
-                    verify(video, never()).startCamera(anyString());
-                });
     }
 
     @Test

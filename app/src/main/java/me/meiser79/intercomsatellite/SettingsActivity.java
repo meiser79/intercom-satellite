@@ -4,6 +4,7 @@ import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -65,8 +66,8 @@ public final class SettingsActivity extends AppCompatActivity {
     private TextInputEditText fieldName, fieldKey;
     private MaterialSwitch switchTls, switchAnnouncements, switchVideo, switchBoot, switchAndroidDnd,
             switchPushToTalk, switchSpeakerDefault;
-    private View rowPhone, rowBattery, rowRingtone, rowQuiet, rowFullScreen, rowTheme, rowVideoQuality,
-            rowExport, rowImport, rowVersion, rowMaintainer, rowGithub;
+    private View rowBattery, rowRingtone, rowQuiet, rowFullScreen, rowTheme,
+            rowVideoQuality, rowExport, rowImport, rowVersion, rowMaintainer, rowGithub;
     /** Name, key or TLS changed: the intercom restarts with them when the screen is left. */
     private boolean identityChanged;
     /** Without a key the intercom never ran; the first key starts it. */
@@ -118,7 +119,6 @@ public final class SettingsActivity extends AppCompatActivity {
         switchPushToTalk = findViewById(R.id.switch_push_to_talk);
         switchSpeakerDefault = findViewById(R.id.switch_speaker_default);
         rowVideoQuality = findViewById(R.id.row_video_quality);
-        rowPhone = findViewById(R.id.row_phone);
         rowBattery = findViewById(R.id.row_battery);
         rowRingtone = findViewById(R.id.row_ringtone);
         rowQuiet = findViewById(R.id.row_quiet);
@@ -229,14 +229,6 @@ public final class SettingsActivity extends AppCompatActivity {
     }
 
     private void bindRows() {
-        Ui.bindRow(
-                rowPhone,
-                R.string.row_phone,
-                getString(
-                        PhoneIntegration.ready(this)
-                                ? R.string.state_active
-                                : R.string.state_not_set_up),
-                () -> PhoneSetupFlow.start(this, permissions));
         // Background reception and calls on the lock screen only show while they are missing.
         rowBattery.setVisibility(SetupChecklist.batteryMissing(this) ? View.VISIBLE : View.GONE);
         Ui.bindRow(
@@ -244,8 +236,6 @@ public final class SettingsActivity extends AppCompatActivity {
                 R.string.row_battery,
                 getString(R.string.state_optimized),
                 () -> SetupChecklist.battery(this));
-        // With the phone app ringing, Android plays its own ringtone and ignores this one.
-        rowRingtone.setVisibility(PhoneIntegration.ready(this) ? View.GONE : View.VISIBLE);
         Ui.bindRow(
                 rowRingtone,
                 R.string.row_ringtone,

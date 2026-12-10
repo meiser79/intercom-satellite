@@ -16,7 +16,7 @@ import android.view.KeyEvent;
 public final class IntercomService extends Service {
     static volatile IntercomService instance;
     volatile Engine engine;
-    PhoneIntegration phone;
+    TelecomCalls telecom;
     private final Handler main = new Handler(Looper.getMainLooper());
     private PowerManager.WakeLock wake, proximity, screen;
     private MediaSession buttons;
@@ -24,11 +24,17 @@ public final class IntercomService extends Service {
     private WifiManager.WifiLock wifiLock;
     private RelayWatch relayWatch;
     private Ringtone ring;
+    /** The least time between two updates of notification 1. */
+    private static final long NOTIFY_GAP_MS = 1_000;
+
     private String ringingId = "";
+    private boolean ringShown;
+    private Notification ringNotification;
     private int missedShown;
     private Boolean dndShown;
     private String widgetStatus = "";
-    private boolean microphone;
+    /** Whether the service holds the microphone for a call, and whether Telecom holds a call. */
+    private boolean microphone, phoneCall;
     private String availability = "";
     /**
      * Whether this phone takes calls shows in the notification, the widgets and the tile. It
@@ -75,12 +81,17 @@ public final class IntercomService extends Service {
                         || key.equals("followAndroidDnd")) main.post(availabilityTick);
             };
     static volatile String lastError = "";
-    static final String ENABLE = "enable", STOP = "stop", DECLINE = "decline", RELOAD = "reload";
+    static final String ENABLE = "enable",
+            STOP = "stop",
+            DECLINE = "decline",
+            HANG_UP = "hangUp",
+            RELOAD = "reload";
 
     public void onCreate() {
         super.onCreate();
         instance = this;
-        phone = new PhoneIntegration(this);
+        telecom = new TelecomCalls(this);
+        telecom.start();
         NotificationManager nm = getSystemService(NotificationManager.class);
         NotificationChannel active =
                 new NotificationChannel(
@@ -130,9 +141,13 @@ public final class IntercomService extends Service {
                 engine.finish(getString(R.string.msg_call_declined), true);
             return START_NOT_STICKY;
         }
+        if (HANG_UP.equals(action)) {
+            if (engine != null && engine.callId.equals(intent.getStringExtra("call")))
+                engine.finish(getString(R.string.msg_call_ended), true);
+            return START_NOT_STICKY;
+        }
         if (RELOAD.equals(action) && engine != null) {
             engine.stop();
-            phone.close();
             engine = null;
         }
         if (engine == null) {
@@ -154,26 +169,153 @@ public final class IntercomService extends Service {
         return START_NOT_STICKY;
     }
 
+    /** The microphone for a call, and the camera with it. */
     void microphone() {
-        startForeground(
-                1,
-                ongoing(getString(R.string.notif_call_active)),
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
-                        | ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
         microphone = true;
+        foreground(ongoing(getString(R.string.notif_call_active)));
     }
 
-    void phoneMicrophone() {
-        int types =
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
-                        | ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL
-                        | ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
-        // The phone app is in front, not this app: the camera needs its own service type.
+    /** Telecom holds a call, or no longer: Core-Telecom wants a phone call service meanwhile. */
+    void phoneCall(boolean on) {
+        if (phoneCall == on) return;
+        phoneCall = on;
         Engine e = engine;
-        if (e != null && e.peerVideo && e.video.cameraAllowed())
-            types |= ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA;
-        startForeground(1, ongoing(getString(R.string.notif_phone_call_active)), types);
-        microphone = true;
+        foreground(ongoing(e == null ? getString(R.string.notif_reachable) : ongoingText(e)));
+    }
+
+    private int foregroundTypes() {
+        return ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+                | (phoneCall ? ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL : 0)
+                | (microphone
+                        ? ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                                | (cameraAllowed() ? ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA : 0)
+                        : 0);
+    }
+
+    private boolean cameraAllowed() {
+        Engine e = engine;
+        return e != null && e.peerVideo && e.video.cameraAllowed();
+    }
+
+    /**
+     * The service's notification: a call notification under its own number while Telecom holds an
+     * answered call, else 1. Going back to 1 removes the call notification; updating it would not
+     * when the user turned the channel off, as Android drops updates there but shows calls.
+     */
+    private void foreground(Notification n) {
+        Engine e = engine;
+        boolean call = callShown(e);
+        int id = call ? CALL_NOTIFICATION : 1;
+        if (call) n = ongoingCall(e);
+        int types = foregroundTypes();
+        try {
+            startForeground(id, n, types);
+        } catch (SecurityException backgrounded) {
+            // Android 17 keeps the microphone from a service started in the background, at boot or
+            // after an update, unless the app shows or Telecom lends its rights for a call.
+            startForeground(
+                    id,
+                    n,
+                    types
+                            & ~ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                            & ~ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA);
+        }
+        shownId = id;
+        shownOngoing = "";
+        shownAt = SystemClock.elapsedRealtime();
+        updateLater();
+    }
+
+    private static final int CALL_NOTIFICATION = 3;
+
+    /** The service's notification, what it shows and since when; Android 17 drops fast updates. */
+    private int shownId = 1;
+
+    private String shownOngoing = "";
+
+    private long shownAt;
+    private boolean updatePending;
+
+    /**
+     * Telecom holds the call now. Android lends the app its rights to record for a call taken on a
+     * headset or in the car only once a call notification comes after this, within 5 seconds; the
+     * one posted as the call began came too early, so it goes up again.
+     */
+    void callAdded() {
+        if (ringShown && ringNotification != null)
+            getSystemService(NotificationManager.class).notify(2, ringNotification);
+        else if (callShown(engine)) foreground(ongoing(ongoingText(engine)));
+    }
+
+    private boolean callShown(Engine e) {
+        return phoneCall && e != null && !e.state.equals("ringing");
+    }
+
+    /** Posts the service's notification when it changes, a change that comes too soon later. */
+    private void postOngoing(Engine e) {
+        boolean call = callShown(e);
+        String text = ongoingText(e);
+        if ((call ? CALL_NOTIFICATION : 1) != shownId) {
+            foreground(ongoing(text));
+            return;
+        }
+        String key = (call ? "call " : "") + text;
+        if (key.equals(shownOngoing)) return;
+        if (SystemClock.elapsedRealtime() - shownAt < NOTIFY_GAP_MS) {
+            updateLater();
+            return;
+        }
+        shownOngoing = key;
+        shownAt = SystemClock.elapsedRealtime();
+        getSystemService(NotificationManager.class)
+                .notify(shownId, call ? ongoingCall(e) : ongoing(text));
+    }
+
+    private void updateLater() {
+        if (updatePending) return;
+        updatePending = true;
+        main.postDelayed(
+                () -> {
+                    updatePending = false;
+                    update();
+                },
+                NOTIFY_GAP_MS);
+    }
+
+    /**
+     * A call in Telecom, as Core-Telecom wants it shown: a call notification, with hang-up, for the
+     * phone call service.
+     */
+    private Notification ongoingCall(Engine e) {
+        PendingIntent open =
+                PendingIntent.getActivity(
+                        this,
+                        0,
+                        new Intent(this, MainActivity.class),
+                        PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        PendingIntent hangUp =
+                PendingIntent.getService(
+                        this,
+                        11,
+                        new Intent(this, IntercomService.class)
+                                .setAction(HANG_UP)
+                                .putExtra("call", e.callId),
+                        PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        Person caller =
+                new Person.Builder()
+                        .setName(
+                                e.peer == null
+                                        ? getString(R.string.fallback_kiosk)
+                                        : e.config.display(e.peer))
+                        .setImportant(true)
+                        .build();
+        return new Notification.Builder(this, "active")
+                .setSmallIcon(R.drawable.ic_notification)
+                .setContentIntent(open)
+                .setOngoing(true)
+                .setCategory(Notification.CATEGORY_CALL)
+                .setStyle(Notification.CallStyle.forOngoingCall(caller, hangUp))
+                .build();
     }
 
     private Notification ongoing(String text) {
@@ -206,8 +348,8 @@ public final class IntercomService extends Service {
         NotificationManager nm = getSystemService(NotificationManager.class);
         relayWatch.sync(e);
         stayAwake(e.active());
-        phone.sync(e);
-        boolean ringing = e.state.equals("ringing") && !e.phoneManaged;
+        telecom.sync(e);
+        boolean ringing = e.state.equals("ringing");
         if (ringing && !ringingId.equals(e.callId)) {
             stopRing();
             ringingId = e.callId;
@@ -267,13 +409,18 @@ public final class IntercomService extends Service {
                             .setContentIntent(open)
                             .setFullScreenIntent(open, true)
                             .setOngoing(true)
+                            .setOnlyAlertOnce(true)
                             .setStyle(
                                     Notification.CallStyle.forIncomingCall(caller, reject, answer))
                             .build();
             nm.notify(2, n);
+            ringShown = true;
+            ringNotification = n;
         } else if (!ringing) {
             stopRing();
-            nm.cancel(2);
+            if (ringShown) nm.cancel(2);
+            ringShown = false;
+            ringNotification = null;
         }
         if (e.missed != missedShown) {
             missedShown = e.missed;
@@ -290,13 +437,9 @@ public final class IntercomService extends Service {
         syncProximity(e);
         syncButtons(e);
         if (!e.active() && microphone) {
-            startForeground(
-                    1,
-                    ongoing(getString(R.string.notif_reachable)),
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
             microphone = false;
-        } else
-            nm.notify(1, ongoing(ongoingText(e)));
+            foreground(ongoing(getString(R.string.notif_reachable)));
+        } else postOngoing(e);
     }
 
     /** One notice per kiosk: a second missed call from it replaces the first. */
@@ -400,10 +543,10 @@ public final class IntercomService extends Service {
 
     /**
      * Turns the screen off while the phone is held to the ear, so a cheek cannot tap the call
-     * screen. Calls in the phone app get this from the phone app.
+     * screen.
      */
     private void syncProximity(Engine e) {
-        boolean near = e.active() && !e.phoneManaged && e.audio.earpiece();
+        boolean near = e.active() && e.audio.earpiece();
         if (near && proximity == null) {
             PowerManager pm = getSystemService(PowerManager.class);
             if (!pm.isWakeLockLevelSupported(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK)) return;
@@ -460,11 +603,11 @@ public final class IntercomService extends Service {
     }
 
     /**
-     * The button of a Bluetooth or wired headset answers a ringing call and ends a running one.
-     * Calls in the phone app get this from Android.
+     * The play button of a headset answers a ringing call and ends a running one; the call
+     * buttons of headsets and cars reach the call through Telecom.
      */
     private void syncButtons(Engine e) {
-        boolean wanted = e.active() && !e.phoneManaged && !e.state.equals("calling");
+        boolean wanted = e.active() && !e.state.equals("calling");
         if (wanted && buttons == null) {
             buttons = new MediaSession(this, "IntercomSatellite");
             buttons.setCallback(
@@ -513,7 +656,7 @@ public final class IntercomService extends Service {
 
     private void headsetButton() {
         Engine e = engine;
-        if (e == null || e.phoneManaged) return;
+        if (e == null) return;
         if (e.state.equals("ringing")) {
             // Answering needs the microphone; without the permission only the app can ask for it.
             if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
@@ -536,7 +679,7 @@ public final class IntercomService extends Service {
             engine.stop();
             engine = null;
         }
-        phone.close();
+        telecom.close();
         // Without the intercom every kiosk shows offline.
         KioskWidget.refreshStatus(this, widgetStatus);
         stopRing();

@@ -16,11 +16,10 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
 /**
  * Asks for what calls need: notifications, the microphone, the camera for video calls, background
- * reception, the phone account and calls on the lock screen. Each question comes once per install
- * or update, as installing an update can take a permission back; the optional phone account only
- * once. A question
- * put off goes on to the next at once; one answered on a system screen goes on when the app is
- * back, so that answer is in first. Settings keeps an entry for whatever is still missing.
+ * reception and calls on the lock screen. Each question comes once per install or update, as
+ * installing an update can take a permission back. A question put off goes on to the next at once;
+ * one answered on a system screen goes on when the app is back, so that answer is in first.
+ * Settings keeps an entry for whatever is still missing.
  */
 final class SetupChecklist {
     private SetupChecklist() {}
@@ -30,10 +29,8 @@ final class SetupChecklist {
                 .isIgnoringBatteryOptimizations(context.getPackageName());
     }
 
-    /** Only matters while calls ring in the app; the phone app shows its own calls. */
     static boolean fullScreenMissing(Context context) {
         return Build.VERSION.SDK_INT >= 34
-                && !PhoneIntegration.ready(context)
                 && !context.getSystemService(NotificationManager.class).canUseFullScreenIntent();
     }
 
@@ -73,28 +70,13 @@ final class SetupChecklist {
                     later);
         } else if (askAfterUpdate(activity, config, "setupBatteryAt", batteryMissing(activity))) {
             battery(activity, later);
-        } else if (ask(config, "setupPhone", !PhoneIntegration.ready(activity))) {
-            question(
-                    activity,
-                    R.string.setup_phone_title,
-                    R.string.setup_phone_message,
-                    R.string.setup_phone_action,
-                    () -> PhoneSetupFlow.start(activity, permissions),
-                    later);
         } else if (askAfterUpdate(
                 activity, config, "setupFullScreenAt", fullScreenMissing(activity))) {
             fullScreen(activity, later);
         }
     }
 
-    /** True once for a question that is still open; it is then marked as asked. */
-    private static boolean ask(Config config, String key, boolean missing) {
-        if (!missing || config.prefs.getBoolean(key, false)) return false;
-        config.prefs.edit().putBoolean(key, true).apply();
-        return true;
-    }
-
-    /** Like ask(), but open again once the app was installed anew or updated. */
+    /** True for a question still open, once per install or update; it is then marked as asked. */
     private static boolean askAfterUpdate(
             Context context, Config config, String key, boolean missing) {
         long installed;

@@ -1,6 +1,6 @@
 # Intercom Satellite
 
-An Android intercom for [Kiosk Satellite](https://github.com/jxlarrea/kiosk-satellite). Call your kiosks from your phone, take their calls in Android's own phone app, see who is at the door on video, and make announcements to several rooms at once.
+An Android intercom for [Kiosk Satellite](https://github.com/jxlarrea/kiosk-satellite). Call your kiosks from your phone, take their calls on a headset or in the car, see who is at the door on video, and make announcements to several rooms at once.
 
 Intercom Satellite is an independent companion and not affiliated with Kiosk Satellite.
 
@@ -20,8 +20,9 @@ The kiosks in the screenshots are simulated, and the pictures are drawings.
 
 **Calls**
 - Call any kiosk on the network and take its calls, two-way, with push-to-talk or hands-free.
-- Incoming calls ring in Android's phone app through its own calling account, also when the phone is locked.
+- Incoming calls ring in the app, also when the phone is locked, and are Android calls too: a Bluetooth headset, the car or a watch shows them and can answer, mute and end them.
 - Call audio goes to a connected Bluetooth or wired headset by itself, and the headset's button answers and ends calls.
+- Kiosk calls stay out of the phone app's call log; the app keeps its own.
 - The phone vibrates while a call rings (not in silent mode), and the screen turns off while you hold the phone to your ear.
 
 **Video**
@@ -29,7 +30,6 @@ The kiosks in the screenshots are simulated, and the pictures are drawings.
 - Switch between the front and back camera during the call.
 - Full screen: tap the picture for the kiosk's camera over the whole screen, with the call's controls.
 - Leave the app and the kiosk's picture stays on screen in a picture-in-picture window.
-- Works in the app's call screen and, through Android's video calling API, in phone apps that show video.
 - Three quality levels, from 640 × 480 at 15 fps to 1280 × 720 at 30 fps.
 
 **Announcements**
@@ -42,7 +42,7 @@ The kiosks in the screenshots are simulated, and the pictures are drawings.
 - Kiosks are found on the network by themselves; others can be added by address.
 - Tiles show every kiosk at a glance, two or three to a row, with Call and Video buttons.
 - Names, room icons and favorites per kiosk.
-- A ringtone for the app and one per kiosk, when calls ring in the app rather than in Android's phone app.
+- A ringtone for the app and one per kiosk.
 - A home-screen widget per kiosk with Call and Video buttons and the kiosk's status: online, Do not disturb or offline. Kiosks are checked every 20 seconds, so a change can take that long to show.
 - Long-press the app icon to call your favorite kiosks straight away.
 
@@ -72,7 +72,7 @@ The kiosks in the screenshots are simulated, and the pictures are drawings.
 1. Install the signed APK.
 2. On each kiosk, turn on **Remote Administration**, **Find other kiosks** and **Intercom** in Kiosk Satellite, and copy its intercom key.
 3. In the app, open **Settings** and enter the same key.
-4. Once the intercom runs, the app asks for background reception, offers the phone account to take kiosk calls in the phone app, and asks to show calls on the lock screen. Anything you skip stays in Settings.
+4. Once the intercom runs, the app asks for background reception and to show calls on the lock screen. Anything you skip stays in Settings.
 
 The full guide is in [docs/Setup.md](docs/Setup.md), calls away from home included.
 

@@ -38,7 +38,12 @@ final class Engine implements IntercomServer.Listener {
     volatile Peer missedPeer;
     volatile int missed;
     volatile boolean outgoing, broadcast, sending, handsFree, speaker = false, running;
-    volatile boolean phoneManaged, phoneMuted, endedLocally;
+    /**
+     * Whether a headset, car or watch took the call, through Telecom: it runs hands-free, as
+     * Telecom's mute says, and keeps the route Telecom chose.
+     */
+    volatile boolean answeredRemotely, telecomMuted;
+    volatile boolean endedLocally;
     /** Whether the other side takes video, this side's camera sends and the other side's does. */
     volatile boolean peerVideo, cameraOn, farCamera;
     /** When the last video frame arrived, to tell a stalled picture from a slow one. */
@@ -1373,7 +1378,10 @@ final class Engine implements IntercomServer.Listener {
         link = l;
         // Starting audio routes a call to the earpiece, unless the loudspeaker is the default
         // or a camera that went on while it rang already asked for it.
-        if (!broadcast && !phoneManaged && config.speakerDefault() && !audio.headsetConnected())
+        if (!broadcast
+                && !answeredRemotely
+                && config.speakerDefault()
+                && !audio.headsetConnected())
             speaker = true;
         if (speaker && !broadcast) audio.speaker(true);
         if (timeout != null) timeout.cancel(false);
@@ -1382,9 +1390,9 @@ final class Engine implements IntercomServer.Listener {
         if (!broadcast && !audio.microphoneAvailable)
             detail = msg.get(R.string.listen_only, audio.microphoneProblem);
         diagnostics.event("Call connected");
-        if (phoneManaged && !broadcast) {
+        if (answeredRemotely && !broadcast) {
             handsFree = true;
-            talk(!phoneMuted);
+            talk(!telecomMuted);
         } else if (!broadcast && config.handsFreeDefault() && audio.microphoneAvailable) {
             // Push to talk is off in Settings: the microphone opens with the call.
             handsFree = true;
@@ -1610,11 +1618,28 @@ final class Engine implements IntercomServer.Listener {
         talk(on);
     }
 
-    synchronized void phoneMute(boolean muted) {
-        phoneMuted = muted;
-        if (phoneManaged
-                && state.equals("in_call")
-                && sending != (!muted && audio.microphoneAvailable)) talk(!muted);
+    /**
+     * Muted or unmuted on a headset, car or watch, through Telecom: the microphone follows,
+     * hands-free while it is open.
+     */
+    synchronized void telecomMute(boolean muted) {
+        telecomMuted = muted;
+        if (!state.equals("in_call")) return;
+        if (muted && sending) {
+            handsFree = false;
+            talk(false);
+        } else if (!muted && !sending && audio.microphoneAvailable) {
+            handsFree = true;
+            talk(true);
+        }
+    }
+
+    /** Taken on a headset, car or watch, through Telecom: as a tap on Answer, hands-free. */
+    synchronized void answerRemotely() {
+        if (!state.equals("ringing")) return;
+        answeredRemotely = true;
+        answer(false);
+        if (!state.equals("connecting")) answeredRemotely = false;
     }
 
     // ---------------------------------------------------------------- video
@@ -1733,11 +1758,6 @@ final class Engine implements IntercomServer.Listener {
         video.switchCamera(config.videoQuality());
     }
 
-    /** The camera the phone app picked; a running camera moves to it. */
-    void useCamera(String cameraId) {
-        video.useCamera(cameraId, config.videoQuality());
-    }
-
     private void connectVideo(Peer p, String id) {
         synchronized (this) {
             if (p == null || !id.equals(callId) || !videoLive() || videoLink != null) return;
@@ -1844,12 +1864,10 @@ final class Engine implements IntercomServer.Listener {
         String id = callId;
         Peer old = peer;
         String oldState = state;
-        // Ringing ended without a tap here: the caller gave up or nobody answered in time. Calls
-        // the phone app shows get its own missed-call notice.
+        // Ringing ended without a tap here: the caller gave up or nobody answered in time.
         if (oldState.equals("ringing")
                 && !outgoing
                 && !broadcast
-                && !phoneManaged
                 && old != null
                 && (!notify || reason.equals(msg.get(R.string.msg_call_missed)))) {
             missedPeer = old;
@@ -1885,8 +1903,8 @@ final class Engine implements IntercomServer.Listener {
         if (timeout != null) timeout.cancel(false);
         audio.stop();
         resetVideo();
-        phoneManaged = false;
-        phoneMuted = false;
+        answeredRemotely = false;
+        telecomMuted = false;
         if (oldLink != null) {
             if (notify) oldLink.text(Wire.obj("type", "end").toString());
             oldLink.close();
