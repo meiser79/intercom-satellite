@@ -38,7 +38,7 @@ import java.util.function.BooleanSupplier;
  */
 public class RelayClientTest {
     private static final String KEY = "relay-schluessel", HA_TOKEN = "good-token", SESSION = "S1";
-    private static final String SLUG = "fbee05c1_intercom_gateway";
+    private static final String SLUG = "9eecc701_intercom_gateway";
     private static final String INGRESS = "/api/hassio_ingress/TOK/";
 
     private final MockWebServer server = new MockWebServer();

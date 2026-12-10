@@ -40,7 +40,7 @@ The status below the fields shows what the connection is doing:
 | Home Assistant cannot be reached. / answered with HTTP … | Check the address and the phone's internet connection. |
 | The secure connection to Home Assistant failed. | The certificate of Home Assistant's address is not trusted by the phone. |
 
-Away from home the app keeps the connection open in the background, which needs **Background reception**. If the connection drops every minute, the reverse proxy in front of Home Assistant closes quiet connections: set `proxy_read_timeout 600s;` in NGINX. The token is stored encrypted on the phone and is not part of a settings export.
+Away from home the app keeps the connection open in the background, which needs **Background reception**. If the connection drops every minute, the reverse proxy in front of Home Assistant closes quiet connections; how to raise its timeouts is described in the gateway's [Reverse proxy: idle timeouts](https://github.com/meiser79/intercom-gateway/blob/main/docs/Relay.md#reverse-proxy-idle-timeouts). The token is stored encrypted on the phone and is not part of a settings export.
 
 ## Reception while the phone is locked
 
