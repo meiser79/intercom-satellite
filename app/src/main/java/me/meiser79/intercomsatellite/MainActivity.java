@@ -18,6 +18,7 @@ import android.view.Surface;
 import android.view.TextureView;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowManager;
 import android.widget.CompoundButton;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -430,6 +431,10 @@ public final class MainActivity extends AppCompatActivity
         // would stay on top of the keyguard whenever it was open while the phone locked.
         setShowWhenLocked(calling);
         setTurnScreenOn(calling && e.state.equals("ringing"));
+        // The screen stays on through a call, which is watched or held rather than touched; held
+        // to the ear, the proximity lock still turns it off.
+        if (calling) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if (calling) callPanel.render(e);
         else {
             callPanel.leaveFullScreen();
