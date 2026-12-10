@@ -375,4 +375,9 @@
     <string name="toast_export_failed">Could not export the settings</string>
     <string name="toast_import_done">Settings imported</string>
     <string name="toast_import_failed">Not a valid settings file</string>
+    <string name="car_off">Intercom Satellite is off. Turn it on in the app on the phone.</string>
+    <string name="car_no_kiosks">No kiosk is reachable right now.</string>
+    <string name="car_calling">Calling %1$s</string>
+    <string name="car_no_microphone">Allow the microphone in the app on the phone first.</string>
+    <string name="car_favorites">Favorites</string>
 </resources>

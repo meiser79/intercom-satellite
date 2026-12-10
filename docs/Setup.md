@@ -42,6 +42,44 @@ The status below the fields shows what the connection is doing:
 
 Away from home the app keeps the connection open in the background, which needs **Background reception**. If the connection drops every minute, the reverse proxy in front of Home Assistant closes quiet connections; how to raise its timeouts is described in the gateway's [Reverse proxy: idle timeouts](https://github.com/meiser79/intercom-gateway/blob/main/docs/Relay.md#reverse-proxy-idle-timeouts). The token is stored encrypted on the phone and is not part of a settings export.
 
+## Android Auto
+
+With the phone connected to the car, Android Auto lists Intercom Satellite among the calling apps. It shows the kiosks, favorites first, to call with a tap, a switch for **Do not disturb**, and the call list to call back. Calls appear in Android Auto's own call screen. The microphone permission must already be granted on the phone.
+
+### Installing for the car
+
+In a car, Android Auto only shows apps of this kind that Android installed from Google Play. It checks two entries Android keeps for every app: who asked for the installation and which store installed it. **Unknown sources** in Android Auto's developer settings does not help, as it covers media apps only; Google's Desktop Head Unit for developers is the only screen that skips the check, which is why the app can show there and not in the car. [KingInstaller](https://github.com/fcaronte/KingInstaller) installs the APK through Android's own package installer with Google Play as the store, which Android Auto accepts.
+
+1. If the app is already installed and a reinstall below does not give the right entries, keep the settings first: **Settings**, **Export settings**, which saves them to a file with the intercom key. Then uninstall the app, so the next installation starts a new record.
+2. Install KingInstaller from its [releases](https://github.com/fcaronte/KingInstaller/releases).
+3. Open the Intercom Satellite APK in KingInstaller and install it the classic way, with none of its switches turned on.
+4. Check the record. KingInstaller's app check should show **Requested by: Package Installer** and **Installed by: Play Store**. With adb:
+
+   ```
+   adb shell dumpsys package me.meiser79.intercomsatellite | grep -E "installerPackageName|initiatingPackageName"
+   ```
+
+   It should print:
+
+   ```
+   installerPackageName=com.android.vending
+   initiatingPackageName=com.google.android.packageinstaller
+   ```
+
+5. If the record differs, the classic way does not work on this phone; use Shizuku-Next:
+   1. Install and start [Shizuku-Next](https://github.com/rushiranpise/Shizuku-Next) as its guide describes; it can start without Wi-Fi.
+   2. In KingInstaller turn on **Shizuku Trick** and allow KingInstaller to use Shizuku-Next.
+   3. Install the APK again and check the record as in step 4.
+6. If you uninstalled the app in step 1, open it, use **Import settings** with the exported file and grant its permissions again.
+7. In Android Auto's settings on the phone, open **Customize launcher** and make sure Intercom Satellite is ticked. No car is needed for this.
+
+Install every update the same way. An update through `adb install`, a file manager or a browser replaces the record, and the app is missing in the car again until it is installed through KingInstaller once more.
+
+If the app still does not show in the car:
+
+- Force-stop Android Auto in the phone's app settings, then open **Customize launcher** again; Android Auto keeps its verdict on an app until the app changes or Android Auto's data is cleared.
+- Check the reason Android Auto gives, with the phone connected to the car: `adb logcat | grep CAR.VALIDATOR`. `Package DENIED; failed all other checks [me.meiser79.intercomsatellite]` means the record is still not accepted.
+
 ## Reception while the phone is locked
 
 When the intercom first runs, the app asks to allow unrestricted battery use, and, while calls ring in the app, to show them full screen on the lock screen. Whatever you skip or later take back shows up in **Settings** as **Background reception** or **Calls on the lock screen**. Some manufacturers still limit background activity. Active reception uses more battery. **Turn off availability** stops it; the app then does not start automatically after a restart.
