@@ -1,20 +1,15 @@
-package me.meiser79.intercomsatellite;
+package me.meiser79.intercomsatellite
 
-import android.content.Context;
+import android.content.Context
 
-final class AppInfo {
-    private AppInfo() {}
-
+internal object AppInfo {
     /** The installed app version (e.g. "2.0.0"); "dev" when it cannot be read, such as in unit tests. */
-    static String versionName(Context context) {
-        if (context == null) return "dev";
-        try {
-            String name =
-                    context.getPackageManager().getPackageInfo(context.getPackageName(), 0)
-                            .versionName;
-            return name == null ? "dev" : name;
-        } catch (Exception e) {
-            return "dev";
+    fun versionName(context: Context?): String {
+        if (context == null) return "dev"
+        return try {
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "dev"
+        } catch (e: Exception) {
+            "dev"
         }
     }
 }

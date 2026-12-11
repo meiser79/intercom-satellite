@@ -1,63 +1,44 @@
-package me.meiser79.intercomsatellite;
+package me.meiser79.intercomsatellite
 
-import static org.junit.Assert.assertEquals;
-
-import org.junit.Test;
-
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.util.Set;
-import java.util.TreeSet;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
+import java.io.File
+import java.util.TreeSet
+import org.junit.Assert.assertEquals
+import org.junit.Test
 
 /** English (default) and German resources must define the same names and placeholders. */
-public class StringResourcesTest {
-    private static final Pattern ENTRY =
-            Pattern.compile(
-                    "<(string|string-array|plurals) name=\"([^\"]+)\">(.*?)</\\1>", Pattern.DOTALL);
-    private static final Pattern PLACEHOLDER = Pattern.compile("%(\\d+\\$)?[sd]");
-
-    private static String read(String path) throws Exception {
-        return new String(Files.readAllBytes(Path.of(path)), StandardCharsets.UTF_8);
-    }
-
-    private static Set<String> names(String xml) {
-        Set<String> names = new TreeSet<>();
-        Matcher m = ENTRY.matcher(xml);
-        while (m.find()) names.add(m.group(2));
-        return names;
-    }
-
+class StringResourcesTest {
     @Test
-    public void germanAndEnglishDefineTheSameStrings() throws Exception {
+    fun germanAndEnglishDefineTheSameStrings() {
         assertEquals(
-                names(read("src/main/res/values/strings.xml")),
-                names(read("src/main/res/values-de/strings.xml")));
+            names(read("src/main/res/values/strings.xml")),
+            names(read("src/main/res/values-de/strings.xml")),
+        )
     }
 
     @Test
-    public void placeholdersMatchBetweenLanguages() throws Exception {
-        Matcher en = ENTRY.matcher(read("src/main/res/values/strings.xml"));
-        String german = read("src/main/res/values-de/strings.xml");
-        while (en.find()) {
-            Matcher de =
-                    Pattern.compile(
-                                    "<(string|string-array|plurals) name=\""
-                                            + Pattern.quote(en.group(2))
-                                            + "\">(.*?)</\\1>",
-                                    Pattern.DOTALL)
-                            .matcher(german);
-            if (!de.find()) continue;
-            assertEquals(en.group(2), placeholders(en.group(3)), placeholders(de.group(2)));
+    fun placeholdersMatchBetweenLanguages() {
+        val german = read("src/main/res/values-de/strings.xml")
+        for (en in ENTRY.findAll(read("src/main/res/values/strings.xml"))) {
+            val name = en.groupValues[2]
+            val de =
+                Regex(
+                        "<(string|string-array|plurals) name=\"" + Regex.escape(name) + "\">(.*?)</\\1>",
+                        RegexOption.DOT_MATCHES_ALL,
+                    )
+                    .find(german) ?: continue
+            assertEquals(name, placeholders(en.groupValues[3]), placeholders(de.groupValues[2]))
         }
     }
 
-    private static Set<String> placeholders(String text) {
-        Set<String> found = new TreeSet<>();
-        Matcher m = PLACEHOLDER.matcher(text);
-        while (m.find()) found.add(m.group());
-        return found;
+    private companion object {
+        val ENTRY =
+            Regex("<(string|string-array|plurals) name=\"([^\"]+)\">(.*?)</\\1>", RegexOption.DOT_MATCHES_ALL)
+        val PLACEHOLDER = Regex("%(\\d+\\$)?[sd]")
+
+        fun read(path: String): String = File(path).readText(Charsets.UTF_8)
+
+        fun names(xml: String): Set<String> = ENTRY.findAll(xml).mapTo(TreeSet()) { it.groupValues[2] }
+
+        fun placeholders(text: String): Set<String> = PLACEHOLDER.findAll(text).mapTo(TreeSet()) { it.value }
     }
 }

@@ -1,31 +1,34 @@
-package me.meiser79.intercomsatellite;
+package me.meiser79.intercomsatellite
 
-import static org.junit.Assert.*;
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
 
-import org.junit.Test;
-
-public class CallDiagnosticsTest {
+class CallDiagnosticsTest {
     @Test
-    public void signedUrlsAndKeysInExceptionsAreNeverCopied() {
-        CallDiagnostics d = new CallDiagnostics();
+    fun signedUrlsAndKeysInExceptionsAreNeverCopied() {
+        val d = CallDiagnostics()
         d.error(
-                "WebSocket",
-                new RuntimeException(
-                        "https://device/api/audio?token=SECRET",
-                        new SecurityException("shared-key")));
-        String r = d.report();
-        assertTrue(r.contains("RuntimeException / SecurityException"));
-        assertFalse(r.contains("SECRET"));
-        assertFalse(r.contains("device"));
-        assertFalse(r.contains("shared-key"));
+            "WebSocket",
+            RuntimeException("https://device/api/audio?token=SECRET", SecurityException("shared-key")),
+        )
+        val r = d.report()
+        assertTrue(r.contains("RuntimeException / SecurityException"))
+        assertFalse(r.contains("SECRET"))
+        assertFalse(r.contains("device"))
+        assertFalse(r.contains("shared-key"))
     }
 
     @Test
-    public void historyIsBoundedAndNewCallResetsIt() {
-        CallDiagnostics d = new CallDiagnostics();
-        for (int i = 0; i < 80; i++) d.event("event " + i);
-        assertEquals(61, d.report().split("\n").length);
-        d.clear();
-        assertEquals(1, d.report().split("\n").length);
+    fun historyIsBoundedAndNewCallResetsIt() {
+        val d = CallDiagnostics()
+        for (i in 0 until 80) d.event("event $i")
+        assertEquals(61, lines(d.report()))
+        d.clear()
+        assertEquals(1, lines(d.report()))
     }
+
+    /** The lines of a report, a trailing line break not counted. */
+    private fun lines(report: String): Int = report.split("\n").dropLastWhile { it.isEmpty() }.size
 }

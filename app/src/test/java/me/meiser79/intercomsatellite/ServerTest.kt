@@ -1,316 +1,290 @@
-package me.meiser79.intercomsatellite;
+package me.meiser79.intercomsatellite
 
-import static org.junit.Assert.*;
+import java.net.Socket
+import java.net.URLEncoder
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import okhttp3.MediaType
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okio.BufferedSink
+import okio.ByteString
+import okio.ByteString.Companion.toByteString
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
 
-import okhttp3.*;
-
-import okio.ByteString;
-
-import org.json.JSONObject;
-import org.junit.*;
-
-import java.io.IOException;
-import java.net.URLEncoder;
-import java.util.Arrays;
-import java.util.concurrent.*;
-
-public class ServerTest {
-    IntercomServer server;
-    OkHttpClient client;
-    Wire phone = new Wire("shared-key"), kiosk = new Wire("shared-key");
-    volatile String active = "", receivedAction = "";
-    volatile boolean attached;
-    volatile int identityPort;
+class ServerTest {
+    private lateinit var server: IntercomServer
+    private lateinit var client: OkHttpClient
+    private val phone = Wire("shared-key")
+    private val kiosk = Wire("shared-key")
+    @Volatile private var active = ""
+    @Volatile private var receivedAction = ""
+    @Volatile private var attached = false
+    @Volatile private var identityPort = 0
 
     @Before
-    public void start() throws Exception {
-        client = new OkHttpClient.Builder().readTimeout(3, TimeUnit.SECONDS).build();
+    fun start() {
+        client = OkHttpClient.Builder().readTimeout(3, TimeUnit.SECONDS).build()
         server =
-                new IntercomServer(
-                        0,
-                        new IntercomServer.Listener() {
-                            public JSONObject identity(String host, int port) {
-                                identityPort = port;
-                                return Wire.obj(
-                                        "id",
-                                        "phone",
-                                        "name",
-                                        "Phone",
-                                        "enabled",
-                                        true,
-                                        "key",
-                                        Wire.fingerprint("shared-key"),
-                                        "dnd",
-                                        false,
-                                        "endpoint",
-                                        Wire.obj("port", server.getListeningPort(), "tls", false));
-                            }
+            IntercomServer(
+                0,
+                object : IntercomServer.Listener {
+                    override fun identity(host: String?, port: Int): JSONObject {
+                        identityPort = port
+                        return Wire.obj(
+                            "id", "phone",
+                            "name", "Phone",
+                            "enabled", true,
+                            "key", Wire.fingerprint("shared-key"),
+                            "dnd", false,
+                            "endpoint", Wire.obj("port", server.listeningPort, "tls", false),
+                        )
+                    }
 
-                            public JSONObject incoming(JSONObject body, String token, String host) {
-                                String id = body.optString("call");
-                                if (phone.verify(token, id) == null)
-                                    return Wire.obj("code", 403, "status", "key");
-                                active = id;
-                                return Wire.obj("status", "ringing");
-                            }
+                    override fun incoming(body: JSONObject, token: String, host: String?): JSONObject {
+                        val id = body.optString("call")
+                        if (phone.verify(token, id) == null) return Wire.obj("code", 403, "status", "key")
+                        active = id
+                        return Wire.obj("status", "ringing")
+                    }
 
-                            public JSONObject signal(
-                                    String id, JSONObject b, String token, String host) {
-                                if (phone.verify(token, id) == null || !id.equals(active))
-                                    return Wire.obj("code", 403, "ok", false);
-                                receivedAction = b.optString("action");
-                                return Wire.obj("ok", true);
-                            }
+                    override fun signal(id: String, body: JSONObject, token: String, host: String?): JSONObject {
+                        if (phone.verify(token, id) == null || id != active) return Wire.obj("code", 403, "ok", false)
+                        receivedAction = body.optString("action")
+                        return Wire.obj("ok", true)
+                    }
 
-                            public boolean allowAudio(String id, String t, String host) {
-                                return id.equals(active) && phone.verify(t, id) != null;
-                            }
+                    override fun allowAudio(id: String, token: String?, host: String?): Boolean =
+                        id == active && phone.verify(token, id) != null
 
-                            public void attach(String id, IntercomServer.Link link) {
-                                attached = true;
-                                link.text("{\"type\":\"talk\",\"on\":false}");
-                            }
+                    override fun attach(id: String, link: IntercomServer.Link) {
+                        attached = true
+                        link.text("{\"type\":\"talk\",\"on\":false}")
+                    }
 
-                            public void message(
-                                    String id, IntercomServer.Link l, String text, byte[] bytes) {
-                                if (bytes != null) l.bytes(bytes);
-                                else l.text(text);
-                            }
+                    override fun message(id: String, link: IntercomServer.Link, text: String?, bytes: ByteArray?) {
+                        if (bytes != null) link.bytes(bytes) else link.text(text!!)
+                    }
 
-                            public void disconnected(String id, IntercomServer.Link l) {}
-                        },
-                        false,
-                        false);
-        server.start(5000, true);
+                    override fun disconnected(id: String, link: IntercomServer.Link) {}
+                },
+                false,
+                false,
+            )
+        server.start(5000, true)
     }
 
     @After
-    public void stop() {
-        server.stop();
-        client.dispatcher().executorService().shutdownNow();
-        client.connectionPool().evictAll();
+    fun stop() {
+        server.stop()
+        client.dispatcher.executorService.shutdownNow()
+        client.connectionPool.evictAll()
     }
 
-    String url(String path) {
-        return "http://127.0.0.1:" + server.getListeningPort() + path;
-    }
+    private fun url(path: String): String = "http://127.0.0.1:" + server.listeningPort + path
 
-    Response post(String path, String body, String token) throws Exception {
-        return client.newCall(
-                        new Request.Builder()
-                                .url(url(path))
-                                .header("Authorization", "Bearer " + token)
-                                .post(RequestBody.create(body, MediaType.get("application/json")))
-                                .build())
-                .execute();
-    }
+    private fun get(path: String): Response = client.newCall(Request.Builder().url(url(path)).build()).execute()
+
+    private fun post(path: String, body: String, token: String): Response =
+        client
+            .newCall(
+                Request.Builder()
+                    .url(url(path))
+                    .header("Authorization", "Bearer $token")
+                    .post(body.toRequestBody(JSON))
+                    .build()
+            )
+            .execute()
 
     /** Through the relay all kiosks probe from 127.0.0.1 at once; none is turned away. */
     @Test
-    public void relayedProbesAreNotLimited() throws Exception {
-        server.relayed = true;
-        for (int i = 0; i < 3; i++)
-            try (Response r =
-                    client.newCall(new Request.Builder().url(url("/api/intercom/identity")).build())
-                            .execute()) {
-                assertEquals(200, r.code());
-            }
+    fun relayedProbesAreNotLimited() {
+        server.relayed = true
+        repeat(3) { get("/api/intercom/identity").use { assertEquals(200, it.code) } }
     }
 
     @Test
-    public void publicIdentityMatchesKioskContractAndLimitsProbes() throws Exception {
-        try (Response r =
-                client.newCall(new Request.Builder().url(url("/api/intercom/identity")).build())
-                        .execute()) {
-            assertEquals(200, r.code());
-            JSONObject j = new JSONObject(r.body().string());
-            assertEquals("Phone", j.getString("name"));
-            assertTrue(j.getBoolean("enabled"));
-            assertEquals(8, j.getString("key").length());
-            assertEquals(server.getListeningPort(), j.getJSONObject("endpoint").getInt("port"));
+    fun publicIdentityMatchesKioskContractAndLimitsProbes() {
+        get("/api/intercom/identity").use { r ->
+            assertEquals(200, r.code)
+            val j = JSONObject(r.body!!.string())
+            assertEquals("Phone", j.getString("name"))
+            assertTrue(j.getBoolean("enabled"))
+            assertEquals(8, j.getString("key").length)
+            assertEquals(server.listeningPort, j.getJSONObject("endpoint").getInt("port"))
         }
-        try (Response r =
-                client.newCall(new Request.Builder().url(url("/api/intercom/identity")).build())
-                        .execute()) {
-            assertEquals(429, r.code());
-        }
+        get("/api/intercom/identity").use { assertEquals(429, it.code) }
     }
 
     /** The identity learns the asker's port, which tells streams through the relay apart. */
     @Test
-    public void identityKnowsTheAskersPort() throws Exception {
-        try (java.net.Socket s = new java.net.Socket("127.0.0.1", server.getListeningPort())) {
+    fun identityKnowsTheAskersPort() {
+        Socket("127.0.0.1", server.listeningPort).use { s ->
             s.getOutputStream()
-                    .write("GET /api/intercom/identity HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
-                            .getBytes(java.nio.charset.StandardCharsets.US_ASCII));
-            assertTrue(new String(s.getInputStream().readAllBytes()).startsWith("HTTP/1.1 200"));
-            assertEquals(s.getLocalPort(), identityPort);
+                .write(
+                    "GET /api/intercom/identity HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
+                        .toByteArray(Charsets.US_ASCII)
+                )
+            assertTrue(String(s.getInputStream().readAllBytes()).startsWith("HTTP/1.1 200"))
+            assertEquals(s.localPort, identityPort)
         }
     }
 
     @Test
-    public void callAndHangupUseFreshAuthenticatedTokens() throws Exception {
-        String token = kiosk.token("call-1", "kitchen");
-        try (Response r =
-                post(
-                        "/api/intercom/call",
-                        "{\"call\":\"call-1\",\"kind\":\"call\",\"from\":{\"id\":\"kitchen\"}}",
-                        token)) {
-            assertEquals(200, r.code());
-            assertEquals("ringing", new JSONObject(r.body().string()).getString("status"));
-        }
-        try (Response r = post("/api/intercom/call/call-1", "{\"action\":\"hangup\"}", token)) {
-            assertEquals(403, r.code());
-        }
-        try (Response r =
-                post(
-                        "/api/intercom/call/call-1",
-                        "{\"action\":\"hangup\"}",
-                        kiosk.token("call-1", "kitchen"))) {
-            assertEquals(200, r.code());
-            assertEquals("hangup", receivedAction);
-        }
-    }
-
-    @Test
-    public void chunkedAnswerCallbackIsAccepted() throws Exception {
-        active = "chunked-call";
-        RequestBody body =
-                new RequestBody() {
-                    public MediaType contentType() {
-                        return MediaType.get("application/json");
-                    }
-
-                    public void writeTo(okio.BufferedSink sink) throws IOException {
-                        sink.writeUtf8("{\"action\":\"answer\"}");
-                    }
-                };
-        try (Response r =
-                client.newCall(
-                                new Request.Builder()
-                                        .url(url("/api/intercom/call/" + active))
-                                        .header(
-                                                "Authorization",
-                                                "Bearer " + kiosk.token(active, "kitchen"))
-                                        .post(body)
-                                        .build())
-                        .execute()) {
-            assertEquals(200, r.code());
-            assertEquals("answer", receivedAction);
-        }
-    }
-
-    @Test
-    public void binaryPcmAndTalkControlRoundTripOverRealWebSocket() throws Exception {
-        active = "audio-1";
-        CountDownLatch binary = new CountDownLatch(1), talk = new CountDownLatch(1);
-        byte[] expected = new byte[2560];
-        for (int i = 0; i < expected.length; i++) expected[i] = (byte) (i % 251);
-        Throwable[] failure = {null};
-        WebSocket socket =
-                client.newWebSocket(
-                        new Request.Builder()
-                                .url(
-                                        url(
-                                                "/api/intercom/audio/audio-1?token="
-                                                        + URLEncoder.encode(
-                                                                kiosk.token("audio-1", "kitchen"),
-                                                                "UTF-8")))
-                                .build(),
-                        new WebSocketListener() {
-                            public void onOpen(WebSocket s, Response r) {
-                                s.send(ByteString.of(expected));
-                            }
-
-                            public void onMessage(WebSocket s, String t) {
-                                if (t.contains("talk")) talk.countDown();
-                            }
-
-                            public void onMessage(WebSocket s, ByteString b) {
-                                if (!Arrays.equals(expected, b.toByteArray()))
-                                    failure[0] = new AssertionError("PCM changed");
-                                binary.countDown();
-                            }
-
-                            public void onFailure(WebSocket s, Throwable t, Response r) {
-                                failure[0] = t;
-                                binary.countDown();
-                            }
-                        });
-        assertTrue(binary.await(5, TimeUnit.SECONDS));
-        assertNull(failure[0]);
-        assertTrue(talk.await(2, TimeUnit.SECONDS));
-        assertTrue(attached);
-        socket.close(1000, "done");
-    }
-
-    @Test
-    public void unauthenticatedSocketAndOversizedBodyAreRefused() throws Exception {
-        try (Response r =
-                client.newCall(
-                                new Request.Builder()
-                                        .url(url("/api/intercom/audio/call-1?token=bad"))
-                                        .header("Upgrade", "websocket")
-                                        .header("Connection", "Upgrade")
-                                        .build())
-                        .execute()) {
-            assertEquals(403, r.code());
-        }
-        try (Response r = post("/api/intercom/call", "x".repeat(65537), "invalid")) {
-            assertEquals(413, r.code());
-        }
-    }
-
-    @Test
-    public void tlsRequiredDoesNotAcceptPlaintextInvites() throws Exception {
-        IntercomServer secureOnly =
-                new IntercomServer(
-                        0,
-                        new IntercomServer.Listener() {
-                            public JSONObject identity(String host, int port) {
-                                return Wire.obj("enabled", true);
-                            }
-
-                            public JSONObject incoming(JSONObject b, String t, String h) {
-                                throw new AssertionError();
-                            }
-
-                            public JSONObject signal(String i, JSONObject b, String t, String h) {
-                                throw new AssertionError();
-                            }
-
-                            public boolean allowAudio(String i, String t, String h) {
-                                throw new AssertionError();
-                            }
-
-                            public void attach(String i, IntercomServer.Link l) {}
-
-                            public void message(
-                                    String i, IntercomServer.Link l, String t, byte[] b) {}
-
-                            public void disconnected(String i, IntercomServer.Link l) {}
-                        },
-                        false,
-                        true);
-        try {
-            secureOnly.start(5000, true);
-            try (Response r =
-                    client.newCall(
-                                    new Request.Builder()
-                                            .url(
-                                                    "http://127.0.0.1:"
-                                                            + secureOnly.getListeningPort()
-                                                            + "/api/intercom/call")
-                                            .post(
-                                                    RequestBody.create(
-                                                            "{}",
-                                                            MediaType.get("application/json")))
-                                            .build())
-                            .execute()) {
-                assertEquals(426, r.code());
+    fun callAndHangupUseFreshAuthenticatedTokens() {
+        val token = kiosk.token("call-1", "kitchen")
+        post("/api/intercom/call", "{\"call\":\"call-1\",\"kind\":\"call\",\"from\":{\"id\":\"kitchen\"}}", token)
+            .use { r ->
+                assertEquals(200, r.code)
+                assertEquals("ringing", JSONObject(r.body!!.string()).getString("status"))
             }
-        } finally {
-            secureOnly.stop();
+        post("/api/intercom/call/call-1", "{\"action\":\"hangup\"}", token).use { assertEquals(403, it.code) }
+        post("/api/intercom/call/call-1", "{\"action\":\"hangup\"}", kiosk.token("call-1", "kitchen")).use {
+            assertEquals(200, it.code)
+            assertEquals("hangup", receivedAction)
         }
+    }
+
+    @Test
+    fun chunkedAnswerCallbackIsAccepted() {
+        active = "chunked-call"
+        val body =
+            object : RequestBody() {
+                override fun contentType(): MediaType = JSON
+
+                override fun writeTo(sink: BufferedSink) {
+                    sink.writeUtf8("{\"action\":\"answer\"}")
+                }
+            }
+        client
+            .newCall(
+                Request.Builder()
+                    .url(url("/api/intercom/call/$active"))
+                    .header("Authorization", "Bearer " + kiosk.token(active, "kitchen"))
+                    .post(body)
+                    .build()
+            )
+            .execute()
+            .use {
+                assertEquals(200, it.code)
+                assertEquals("answer", receivedAction)
+            }
+    }
+
+    @Test
+    fun binaryPcmAndTalkControlRoundTripOverRealWebSocket() {
+        active = "audio-1"
+        val binary = CountDownLatch(1)
+        val talk = CountDownLatch(1)
+        val expected = ByteArray(2560) { (it % 251).toByte() }
+        var failure: Throwable? = null
+        val socket =
+            client.newWebSocket(
+                Request.Builder()
+                    .url(
+                        url(
+                            "/api/intercom/audio/audio-1?token=" +
+                                URLEncoder.encode(kiosk.token("audio-1", "kitchen"), "UTF-8")
+                        )
+                    )
+                    .build(),
+                object : WebSocketListener() {
+                    override fun onOpen(webSocket: WebSocket, response: Response) {
+                        webSocket.send(expected.toByteString())
+                    }
+
+                    override fun onMessage(webSocket: WebSocket, text: String) {
+                        if (text.contains("talk")) talk.countDown()
+                    }
+
+                    override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                        if (!expected.contentEquals(bytes.toByteArray())) failure = AssertionError("PCM changed")
+                        binary.countDown()
+                    }
+
+                    override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                        failure = t
+                        binary.countDown()
+                    }
+                },
+            )
+        assertTrue(binary.await(5, TimeUnit.SECONDS))
+        assertNull(failure)
+        assertTrue(talk.await(2, TimeUnit.SECONDS))
+        assertTrue(attached)
+        socket.close(1000, "done")
+    }
+
+    @Test
+    fun unauthenticatedSocketAndOversizedBodyAreRefused() {
+        client
+            .newCall(
+                Request.Builder()
+                    .url(url("/api/intercom/audio/call-1?token=bad"))
+                    .header("Upgrade", "websocket")
+                    .header("Connection", "Upgrade")
+                    .build()
+            )
+            .execute()
+            .use { assertEquals(403, it.code) }
+        post("/api/intercom/call", "x".repeat(65537), "invalid").use { assertEquals(413, it.code) }
+    }
+
+    @Test
+    fun tlsRequiredDoesNotAcceptPlaintextInvites() {
+        val secureOnly =
+            IntercomServer(
+                0,
+                object : IntercomServer.Listener {
+                    override fun identity(host: String?, port: Int): JSONObject = Wire.obj("enabled", true)
+
+                    override fun incoming(body: JSONObject, token: String, host: String?): JSONObject =
+                        throw AssertionError()
+
+                    override fun signal(id: String, body: JSONObject, token: String, host: String?): JSONObject =
+                        throw AssertionError()
+
+                    override fun allowAudio(id: String, token: String?, host: String?): Boolean =
+                        throw AssertionError()
+
+                    override fun attach(id: String, link: IntercomServer.Link) {}
+
+                    override fun message(id: String, link: IntercomServer.Link, text: String?, bytes: ByteArray?) {}
+
+                    override fun disconnected(id: String, link: IntercomServer.Link) {}
+                },
+                false,
+                true,
+            )
+        try {
+            secureOnly.start(5000, true)
+            client
+                .newCall(
+                    Request.Builder()
+                        .url("http://127.0.0.1:" + secureOnly.listeningPort + "/api/intercom/call")
+                        .post("{}".toRequestBody(JSON))
+                        .build()
+                )
+                .execute()
+                .use { assertEquals(426, it.code) }
+        } finally {
+            secureOnly.stop()
+        }
+    }
+
+    private companion object {
+        val JSON = "application/json".toMediaType()
     }
 }

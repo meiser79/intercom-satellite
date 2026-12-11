@@ -1,108 +1,101 @@
-package me.meiser79.intercomsatellite;
+package me.meiser79.intercomsatellite
 
-import java.io.ByteArrayOutputStream;
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.List;
+import java.io.ByteArrayOutputStream
 
 /**
  * One video frame on the wire: a 9 byte header (flags, width, height, capture time in ms, all big
  * endian) followed by one H.264 access unit in Annex B form. Bit 0 of the flags marks a key frame,
  * which carries its SPS and PPS so any frame after a gap can start a decoder.
  */
-final class VideoWire {
-    static final int HEADER = 9;
-    static final int KEY = 1;
-    static final int NAL_IDR = 5, NAL_SPS = 7, NAL_PPS = 8;
-    private static final byte[] START = {0, 0, 0, 1};
+internal object VideoWire {
+    const val HEADER = 9
+    const val KEY = 1
+    const val NAL_IDR = 5
+    const val NAL_SPS = 7
+    const val NAL_PPS = 8
+    private val START = byteArrayOf(0, 0, 0, 1)
 
-    private VideoWire() {}
+    private fun u(b: Byte): Int = b.toInt() and 255
 
-    static boolean isKey(byte[] frame) {
-        return frame != null && frame.length > 0 && (frame[0] & KEY) != 0;
-    }
+    fun isKey(frame: ByteArray?): Boolean =
+        frame != null && frame.isNotEmpty() && frame[0].toInt() and KEY != 0
 
-    static int width(byte[] frame) {
-        return ((frame[1] & 255) << 8) | (frame[2] & 255);
-    }
+    fun width(frame: ByteArray): Int = (u(frame[1]) shl 8) or u(frame[2])
 
-    static int height(byte[] frame) {
-        return ((frame[3] & 255) << 8) | (frame[4] & 255);
-    }
+    fun height(frame: ByteArray): Int = (u(frame[3]) shl 8) or u(frame[4])
 
-    static long timeMs(byte[] frame) {
-        return ((long) (frame[5] & 255) << 24)
-                | ((frame[6] & 255) << 16)
-                | ((frame[7] & 255) << 8)
-                | (frame[8] & 255);
-    }
+    fun timeMs(frame: ByteArray): Long =
+        (u(frame[5]).toLong() shl 24) or
+            (u(frame[6]).toLong() shl 16) or
+            (u(frame[7]).toLong() shl 8) or
+            u(frame[8]).toLong()
 
     /** The Annex B payload after the header. */
-    static byte[] payload(byte[] frame) {
-        return Arrays.copyOfRange(frame, HEADER, frame.length);
-    }
+    fun payload(frame: ByteArray): ByteArray = frame.copyOfRange(HEADER, frame.size)
 
-    static int type(byte[] nal) {
-        return nal.length == 0 ? -1 : nal[0] & 0x1f;
-    }
+    fun type(nal: ByteArray): Int = if (nal.isEmpty()) -1 else nal[0].toInt() and 0x1f
 
-    /** Builds a frame. Parameter sets in {@code units} are dropped; key frames get {@code sps}/{@code pps}. */
-    static byte[] pack(
-            boolean key, int width, int height, long timeMs, byte[] sps, byte[] pps, List<byte[]> units) {
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        out.write(key ? KEY : 0);
-        out.write(width >> 8);
-        out.write(width);
-        out.write(height >> 8);
-        out.write(height);
-        out.write((int) (timeMs >> 24));
-        out.write((int) (timeMs >> 16));
-        out.write((int) (timeMs >> 8));
-        out.write((int) timeMs);
+    /** Builds a frame. Parameter sets in [units] are dropped; key frames get [sps]/[pps]. */
+    fun pack(
+        key: Boolean,
+        width: Int,
+        height: Int,
+        timeMs: Long,
+        sps: ByteArray?,
+        pps: ByteArray?,
+        units: List<ByteArray>,
+    ): ByteArray {
+        val out = ByteArrayOutputStream()
+        out.write(if (key) KEY else 0)
+        out.write(width shr 8)
+        out.write(width)
+        out.write(height shr 8)
+        out.write(height)
+        out.write((timeMs shr 24).toInt())
+        out.write((timeMs shr 16).toInt())
+        out.write((timeMs shr 8).toInt())
+        out.write(timeMs.toInt())
         if (key) {
-            out.write(START, 0, START.length);
-            out.write(sps, 0, sps.length);
-            out.write(START, 0, START.length);
-            out.write(pps, 0, pps.length);
+            out.write(START)
+            out.write(sps!!)
+            out.write(START)
+            out.write(pps!!)
         }
-        for (byte[] unit : units) {
-            int t = type(unit);
-            if (t < 0 || t == NAL_SPS || t == NAL_PPS) continue;
-            out.write(START, 0, START.length);
-            out.write(unit, 0, unit.length);
+        for (unit in units) {
+            val t = type(unit)
+            if (t < 0 || t == NAL_SPS || t == NAL_PPS) continue
+            out.write(START)
+            out.write(unit)
         }
-        return out.toByteArray();
+        return out.toByteArray()
     }
 
     /** Splits Annex B data (3 or 4 byte start codes) into NAL units without their start codes. */
-    static List<byte[]> nals(byte[] data, int offset, int length) {
-        List<byte[]> units = new ArrayList<>();
-        int end = offset + length, start = -1, i = offset;
+    fun nals(data: ByteArray, offset: Int, length: Int): MutableList<ByteArray> {
+        val units = ArrayList<ByteArray>()
+        val end = offset + length
+        var start = -1
+        var i = offset
         while (i + 2 < end) {
-            if (data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1) {
-                if (start >= 0) units.add(trim(data, start, i));
-                i += 3;
-                start = i;
-            } else i++;
+            if (data[i].toInt() == 0 && data[i + 1].toInt() == 0 && data[i + 2].toInt() == 1) {
+                if (start >= 0) units.add(trim(data, start, i))
+                i += 3
+                start = i
+            } else i++
         }
-        if (start >= 0 && start < end) units.add(Arrays.copyOfRange(data, start, end));
-        else if (start < 0 && length > 0)
-            units.add(Arrays.copyOfRange(data, offset, end));
-        return units;
+        if (start in 0 until end) units.add(data.copyOfRange(start, end))
+        else if (start < 0 && length > 0) units.add(data.copyOfRange(offset, end))
+        return units
     }
 
-    static List<byte[]> nals(byte[] data) {
-        return nals(data, 0, data.length);
-    }
+    fun nals(data: ByteArray): MutableList<ByteArray> = nals(data, 0, data.size)
 
     /** Drops the zero byte a 4 byte start code leaves at the end of the unit before it. */
-    private static byte[] trim(byte[] data, int from, int to) {
-        while (to > from && data[to - 1] == 0) to--;
-        return Arrays.copyOfRange(data, from, to);
+    private fun trim(data: ByteArray, from: Int, to: Int): ByteArray {
+        var end = to
+        while (end > from && data[end - 1].toInt() == 0) end--
+        return data.copyOfRange(from, end)
     }
 
-    static byte[] find(List<byte[]> units, int type) {
-        for (byte[] unit : units) if (type(unit) == type) return unit;
-        return null;
-    }
+    fun find(units: List<ByteArray>, type: Int): ByteArray? = units.firstOrNull { type(it) == type }
 }

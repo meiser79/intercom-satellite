@@ -1,85 +1,56 @@
-package me.meiser79.intercomsatellite;
+package me.meiser79.intercomsatellite
 
-import java.lang.reflect.Field;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.util.HashMap;
-import java.util.Map;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
+import java.io.File
 
-/** English UI texts for engine tests, read from the real default resource file (no Android Context needed). */
-final class TestMessages extends Messages {
-    private static final Map<Integer, String> TEXTS = load();
-    private static final Map<Integer, String[]> PLURALS = loadPlurals();
-
-    TestMessages() {
-        super(null);
+/**
+ * English UI texts for engine tests, read from the real default resource file (no Android Context
+ * needed).
+ */
+internal class TestMessages : Messages(null) {
+    override fun get(id: Int, vararg args: Any?): String {
+        val text = TEXTS[id] ?: throw IllegalStateException("No English text for string id $id")
+        return if (args.isEmpty()) text else String.format(text, *args)
     }
 
-    @Override
-    String get(int id, Object... args) {
-        String text = TEXTS.get(id);
-        if (text == null) throw new IllegalStateException("No English text for string id " + id);
-        return args.length == 0 ? text : String.format(text, args);
+    override fun plural(id: Int, count: Int, vararg args: Any?): String {
+        val forms = PLURALS[id] ?: throw IllegalStateException("No English plural for id $id")
+        return String.format(if (count == 1) forms[0] else forms[1], *args)
     }
 
-    @Override
-    String plural(int id, int count, Object... args) {
-        String[] forms = PLURALS.get(id);
-        if (forms == null) throw new IllegalStateException("No English plural for id " + id);
-        return String.format(count == 1 ? forms[0] : forms[1], args);
-    }
+    private companion object {
+        val TEXTS: Map<Int, String> = load()
+        val PLURALS: Map<Int, Array<String>> = loadPlurals()
 
-    private static String xml() throws Exception {
-        return new String(
-                Files.readAllBytes(Path.of("src/main/res/values/strings.xml")),
-                StandardCharsets.UTF_8);
-    }
+        fun xml(): String = File("src/main/res/values/strings.xml").readText(Charsets.UTF_8)
 
-    /** English "one" and "other" forms by id. */
-    private static Map<Integer, String[]> loadPlurals() {
-        try {
-            String xml = xml();
-            Map<Integer, String[]> byId = new HashMap<>();
-            for (Field field : R.plurals.class.getFields()) {
-                Matcher m =
-                        Pattern.compile(
-                                        "<plurals name=\""
-                                                + field.getName()
-                                                + "\">\\s*<item quantity=\"one\">(.*?)</item>\\s*"
-                                                + "<item quantity=\"other\">(.*?)</item>",
-                                        Pattern.DOTALL)
-                                .matcher(xml);
-                if (m.find()) byId.put(field.getInt(null), new String[] {m.group(1), m.group(2)});
+        /** English "one" and "other" forms by id. */
+        fun loadPlurals(): Map<Int, Array<String>> {
+            val xml = xml()
+            val byId = HashMap<Int, Array<String>>()
+            for (field in R.plurals::class.java.fields) {
+                val m =
+                    Regex(
+                            "<plurals name=\"" + field.name +
+                                "\">\\s*<item quantity=\"one\">(.*?)</item>\\s*" +
+                                "<item quantity=\"other\">(.*?)</item>",
+                            RegexOption.DOT_MATCHES_ALL,
+                        )
+                        .find(xml) ?: continue
+                byId[field.getInt(null)] = arrayOf(m.groupValues[1], m.groupValues[2])
             }
-            return byId;
-        } catch (Exception e) {
-            throw new IllegalStateException(e);
+            return byId
         }
-    }
 
-    private static Map<Integer, String> load() {
-        try {
-            String xml = xml();
-            Map<String, String> byName = new HashMap<>();
-            Matcher m =
-                    Pattern.compile("<string name=\"([^\"]+)\">(.*?)</string>", Pattern.DOTALL)
-                            .matcher(xml);
-            while (m.find()) {
-                byName.put(
-                        m.group(1),
-                        m.group(2).replace("\\n", "\n").replace("&amp;", "&"));
+        fun load(): Map<Int, String> {
+            val byName = HashMap<String, String>()
+            for (m in Regex("<string name=\"([^\"]+)\">(.*?)</string>", RegexOption.DOT_MATCHES_ALL).findAll(xml()))
+                byName[m.groupValues[1]] = m.groupValues[2].replace("\\n", "\n").replace("&amp;", "&")
+            val byId = HashMap<Int, String>()
+            for (field in R.string::class.java.fields) {
+                val text = byName[field.name] ?: continue
+                byId[field.getInt(null)] = text
             }
-            Map<Integer, String> byId = new HashMap<>();
-            for (Field field : R.string.class.getFields()) {
-                String text = byName.get(field.getName());
-                if (text != null) byId.put(field.getInt(null), text);
-            }
-            return byId;
-        } catch (Exception e) {
-            throw new IllegalStateException(e);
+            return byId
         }
     }
 }

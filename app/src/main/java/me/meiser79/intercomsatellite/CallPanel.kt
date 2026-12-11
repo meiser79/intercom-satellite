@@ -1,492 +1,477 @@
-package me.meiser79.intercomsatellite;
+package me.meiser79.intercomsatellite
 
-import android.app.Activity;
-import android.graphics.Rect;
-import android.graphics.SurfaceTexture;
-import android.view.Display;
-import android.view.MotionEvent;
-import android.view.Surface;
-import android.view.TextureView;
-import android.view.View;
-import android.view.ViewGroup;
-import android.widget.ImageView;
-import android.widget.TextView;
-
-import com.google.android.material.button.MaterialButton;
-
-import java.util.Locale;
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.graphics.Rect
+import android.graphics.SurfaceTexture
+import android.view.MotionEvent
+import android.view.Surface
+import android.view.TextureView
+import android.view.View
+import android.view.ViewGroup
+import android.widget.ImageView
+import android.widget.TextView
+import androidx.core.view.isVisible
+import com.google.android.material.button.MaterialButton
+import java.util.Locale
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
 
 /**
  * The in-call screen (incoming, outgoing, announcement). Views are created once and updated in
  * place.
  */
-final class CallPanel {
+internal class CallPanel(
+    private val root: View,
+    fullFrame: View,
+    private val config: Config,
+    private val host: Host,
+) {
     interface Host {
-        Engine engine();
+        fun engine(): Engine?
 
-        void acceptCall();
+        fun acceptCall()
 
         /** Answers with the camera on, after asking for it. */
-        void acceptVideoCall();
+        fun acceptVideoCall()
 
         /** Turns the camera on (after asking for it) or off. */
-        void toggleCamera();
+        fun toggleCamera()
 
-        void trust(Peer peer);
+        fun trust(peer: Peer)
     }
 
-    /** A picture that stopped arriving for this long says so instead of freezing silently. */
-    private static final long VIDEO_STALL_MS = 3000;
-
-    private final View root;
-    private final Config config;
-    private final Host host;
-    private final TextView tag, name, status, timer, error, hint;
-    private final ImageView glyph;
-    private final LevelMeter meter;
-    private final MaterialButton trust, accept, acceptVideo, camera, switchCamera, talk, decline;
-    private final MaterialButton speaker, pushToTalk;
-    private final View video, avatar, selfCard, controls;
-    private final MaterialButton fullscreen;
-    private final FullScreenVideo full;
-    private final TextureView farView, selfView;
-    private final TextView videoNote;
-    private Surface farSurface;
-    private int shownFarWidth, shownFarHeight, shownSelfWidth, shownSelfHeight, shownMaxHeight,
-            rotation = -1;
-
-    private boolean touchHeld;
-    private int finishReason = R.string.msg_call_ended;
+    private val tag: TextView = root.findViewById(R.id.call_tag)
+    private val glyph: ImageView = root.findViewById(R.id.call_glyph)
+    private val name: TextView = root.findViewById(R.id.call_name)
+    private val status: TextView = root.findViewById(R.id.call_status)
+    private val timer: TextView = root.findViewById(R.id.call_timer)
+    private val error: TextView = root.findViewById(R.id.call_error)
+    private val hint: TextView = root.findViewById(R.id.call_hint)
+    private val meter: LevelMeter = root.findViewById(R.id.level_meter)
+    private val trust: MaterialButton = root.findViewById(R.id.btn_trust)
+    private val accept: MaterialButton = root.findViewById(R.id.btn_accept)
+    private val acceptVideo: MaterialButton = root.findViewById(R.id.btn_accept_video)
+    private val camera: MaterialButton = root.findViewById(R.id.btn_camera)
+    private val switchCamera: MaterialButton = root.findViewById(R.id.btn_switch_camera)
+    private val controls: View = root.findViewById(R.id.call_controls)
+    private val video: View = root.findViewById(R.id.call_video)
+    private val avatar: View = root.findViewById(R.id.call_avatar)
+    private val selfCard: View = root.findViewById(R.id.video_self_card)
+    private val farView: TextureView = root.findViewById(R.id.video_far)
+    private val selfView: TextureView = root.findViewById(R.id.video_self)
+    private val videoNote: TextView = root.findViewById(R.id.video_note)
+    private val talk: MaterialButton = root.findViewById(R.id.btn_talk)
+    private val decline: MaterialButton = root.findViewById(R.id.btn_decline)
+    private val speaker: MaterialButton = root.findViewById(R.id.btn_speaker)
+    private val pushToTalk: MaterialButton = root.findViewById(R.id.btn_push_to_talk)
+    private val fullscreen: MaterialButton = root.findViewById(R.id.btn_fullscreen)
+    private val full = FullScreenVideo(fullFrame, host)
+    private var farSurface: Surface? = null
+    private var shownFarWidth = 0
+    private var shownFarHeight = 0
+    private var shownSelfWidth = 0
+    private var shownSelfHeight = 0
+    private var shownMaxHeight = 0
+    private var rotation = -1
+    private var touchHeld = false
+    private var finishReason = R.string.msg_call_ended
 
     /** The call that opened in full screen already. */
-    private String fullScreenCall = "";
+    private var fullScreenCall = ""
 
-    CallPanel(View root, View fullFrame, Config config, Host host) {
-        this.root = root;
-        this.config = config;
-        this.host = host;
-        tag = root.findViewById(R.id.call_tag);
-        glyph = root.findViewById(R.id.call_glyph);
-        name = root.findViewById(R.id.call_name);
-        status = root.findViewById(R.id.call_status);
-        timer = root.findViewById(R.id.call_timer);
-        error = root.findViewById(R.id.call_error);
-        hint = root.findViewById(R.id.call_hint);
-        meter = root.findViewById(R.id.level_meter);
-        trust = root.findViewById(R.id.btn_trust);
-        accept = root.findViewById(R.id.btn_accept);
-        acceptVideo = root.findViewById(R.id.btn_accept_video);
-        camera = root.findViewById(R.id.btn_camera);
-        switchCamera = root.findViewById(R.id.btn_switch_camera);
-        controls = root.findViewById(R.id.call_controls);
-        video = root.findViewById(R.id.call_video);
-        avatar = root.findViewById(R.id.call_avatar);
-        selfCard = root.findViewById(R.id.video_self_card);
-        farView = root.findViewById(R.id.video_far);
-        selfView = root.findViewById(R.id.video_self);
-        videoNote = root.findViewById(R.id.video_note);
-        talk = root.findViewById(R.id.btn_talk);
-        decline = root.findViewById(R.id.btn_decline);
-        speaker = root.findViewById(R.id.btn_speaker);
-        pushToTalk = root.findViewById(R.id.btn_push_to_talk);
-        fullscreen = root.findViewById(R.id.btn_fullscreen);
-        full = new FullScreenVideo(fullFrame, host);
-
-        meter.setLevelSource(
-                () -> {
-                    Engine e = host.engine();
-                    return e == null ? 0 : e.audio.level;
-                });
-        accept.setOnClickListener(v -> host.acceptCall());
-        acceptVideo.setOnClickListener(v -> host.acceptVideoCall());
-        camera.setOnClickListener(v -> host.toggleCamera());
-        full.camera.setOnClickListener(v -> host.toggleCamera());
-        View.OnClickListener switchIt =
-                v -> {
-                    Engine e = host.engine();
-                    if (e != null) e.switchCamera();
-                };
-        switchCamera.setOnClickListener(switchIt);
-        full.switchCamera.setOnClickListener(switchIt);
-        fullscreen.setOnClickListener(v -> full.enter());
-        video.setOnClickListener(v -> full.enter());
-        setUpVideoViews();
-        trust.setOnClickListener(
-                v -> {
-                    Engine e = host.engine();
-                    if (e != null && e.peer != null) host.trust(e.peer);
-                });
-        View.OnClickListener finish =
-                v -> {
-                    Engine e = host.engine();
-                    if (e != null) e.finish(root.getContext().getString(finishReason), true);
-                };
-        decline.setOnClickListener(finish);
-        full.end.setOnClickListener(finish);
-        setUpTalkButton(talk);
-        setUpTalkButton(full.mic);
+    init {
+        meter.setLevelSource({ host.engine()?.audio?.level ?: 0.0 })
+        accept.setOnClickListener { host.acceptCall() }
+        acceptVideo.setOnClickListener { host.acceptVideoCall() }
+        camera.setOnClickListener { host.toggleCamera() }
+        full.camera.setOnClickListener { host.toggleCamera() }
+        val switchIt = View.OnClickListener { host.engine()?.switchCamera() }
+        switchCamera.setOnClickListener(switchIt)
+        full.switchCamera.setOnClickListener(switchIt)
+        fullscreen.setOnClickListener { full.enter() }
+        video.setOnClickListener { full.enter() }
+        setUpVideoViews()
+        trust.setOnClickListener {
+            val e = host.engine()
+            val peer = e?.peer
+            if (peer != null) host.trust(peer)
+        }
+        val finish = View.OnClickListener {
+            host.engine()?.finish(root.context.getString(finishReason), true)
+        }
+        decline.setOnClickListener(finish)
+        full.end.setOnClickListener(finish)
+        setUpTalkButton(talk)
+        setUpTalkButton(full.mic)
 
         // The buttons toggle themselves on a tap; the next render sets them from the engine.
-        pushToTalk.setOnClickListener(
-                v -> {
-                    Engine e = host.engine();
-                    if (e == null) return;
-                    e.handsFree(!e.handsFree);
-                    updateTalk(e);
-                });
-        View.OnClickListener toggleSpeaker =
-                v -> {
-                    Engine e = host.engine();
-                    if (e == null) return;
-                    e.speaker = !e.speaker;
-                    e.audio.speaker(e.speaker);
-                    updateTalk(e);
-                };
-        speaker.setOnClickListener(toggleSpeaker);
-        full.speaker.setOnClickListener(toggleSpeaker);
+        pushToTalk.setOnClickListener {
+            val e = host.engine() ?: return@setOnClickListener
+            e.handsFree(!e.handsFree)
+            updateTalk(e)
+        }
+        val toggleSpeaker = View.OnClickListener {
+            val e = host.engine() ?: return@OnClickListener
+            e.speaker = !e.speaker
+            e.audio.speaker(e.speaker)
+            updateTalk(e)
+        }
+        speaker.setOnClickListener(toggleSpeaker)
+        full.speaker.setOnClickListener(toggleSpeaker)
     }
 
     /** Hands the picture surfaces to the call's video while they exist. */
-    private void setUpVideoViews() {
-        farView.setSurfaceTextureListener(
-                new TextureView.SurfaceTextureListener() {
-                    public void onSurfaceTextureAvailable(SurfaceTexture t, int w, int h) {
-                        farSurface = new Surface(t);
-                        Engine e = host.engine();
-                        if (e != null) e.video.farSurface(VideoPipe.APP, farSurface);
-                    }
+    private fun setUpVideoViews() {
+        farView.surfaceTextureListener =
+            object : TextureView.SurfaceTextureListener {
+                override fun onSurfaceTextureAvailable(t: SurfaceTexture, w: Int, h: Int) {
+                    val surface = Surface(t)
+                    farSurface = surface
+                    host.engine()?.video?.farSurface(VideoPipe.APP, surface)
+                }
 
-                    public void onSurfaceTextureSizeChanged(SurfaceTexture t, int w, int h) {}
+                override fun onSurfaceTextureSizeChanged(t: SurfaceTexture, w: Int, h: Int) {}
 
-                    public boolean onSurfaceTextureDestroyed(SurfaceTexture t) {
-                        Engine e = host.engine();
-                        if (e != null) e.video.farSurface(VideoPipe.APP, null);
-                        if (farSurface != null) farSurface.release();
-                        farSurface = null;
-                        return true;
-                    }
+                override fun onSurfaceTextureDestroyed(t: SurfaceTexture): Boolean {
+                    host.engine()?.video?.farSurface(VideoPipe.APP, null)
+                    farSurface?.release()
+                    farSurface = null
+                    return true
+                }
 
-                    public void onSurfaceTextureUpdated(SurfaceTexture t) {}
-                });
-        selfView.setSurfaceTextureListener(
-                new TextureView.SurfaceTextureListener() {
-                    public void onSurfaceTextureAvailable(SurfaceTexture t, int w, int h) {
-                        Engine e = host.engine();
-                        if (e != null) e.video.selfSurface(VideoPipe.APP, t);
-                    }
+                override fun onSurfaceTextureUpdated(t: SurfaceTexture) {}
+            }
+        selfView.surfaceTextureListener =
+            object : TextureView.SurfaceTextureListener {
+                override fun onSurfaceTextureAvailable(t: SurfaceTexture, w: Int, h: Int) {
+                    host.engine()?.video?.selfSurface(VideoPipe.APP, t)
+                }
 
-                    public void onSurfaceTextureSizeChanged(SurfaceTexture t, int w, int h) {}
+                override fun onSurfaceTextureSizeChanged(t: SurfaceTexture, w: Int, h: Int) {}
 
-                    public boolean onSurfaceTextureDestroyed(SurfaceTexture t) {
-                        Engine e = host.engine();
-                        if (e != null) e.video.selfSurface(VideoPipe.APP, null);
-                        return true;
-                    }
+                override fun onSurfaceTextureDestroyed(t: SurfaceTexture): Boolean {
+                    host.engine()?.video?.selfSurface(VideoPipe.APP, null)
+                    return true
+                }
 
-                    public void onSurfaceTextureUpdated(SurfaceTexture t) {}
-                });
+                override fun onSurfaceTextureUpdated(t: SurfaceTexture) {}
+            }
     }
 
     /** Hold to talk, or tap to toggle the microphone while hands-free is on. */
-    private void setUpTalkButton(MaterialButton talk) {
-        talk.setOnTouchListener(
-                (v, event) -> {
-                    Engine e = host.engine();
-                    if (e == null) return true;
-                    int action = event.getActionMasked();
-                    if (action == MotionEvent.ACTION_DOWN) {
-                        v.getParent().requestDisallowInterceptTouchEvent(true);
-                        if (!e.handsFree) {
-                            touchHeld = true;
-                            e.talk(true);
-                            updateTalk(e);
-                        }
-                        return true;
-                    }
-                    if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-                        if (touchHeld) {
-                            e.talk(false);
-                            updateTalk(e);
-                        }
-                        v.getParent().requestDisallowInterceptTouchEvent(false);
-                        if (action == MotionEvent.ACTION_UP) v.performClick();
-                        else touchHeld = false;
-                    }
-                    return true;
-                });
-        talk.setOnClickListener(
-                v -> {
-                    if (touchHeld) {
-                        touchHeld = false;
-                        return;
-                    }
-                    Engine e = host.engine();
-                    if (e == null) return;
-                    if (e.handsFree) e.talk(!e.sending);
-                    else e.handsFree(true);
-                    updateTalk(e);
-                });
+    @SuppressLint("ClickableViewAccessibility") // a tap still clicks it
+    private fun setUpTalkButton(talk: MaterialButton) {
+        talk.setOnTouchListener { v, event ->
+            val e = host.engine() ?: return@setOnTouchListener true
+            val action = event.actionMasked
+            if (action == MotionEvent.ACTION_DOWN) {
+                v.parent.requestDisallowInterceptTouchEvent(true)
+                if (!e.handsFree) {
+                    touchHeld = true
+                    e.talk(true)
+                    updateTalk(e)
+                }
+                return@setOnTouchListener true
+            }
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                if (touchHeld) {
+                    e.talk(false)
+                    updateTalk(e)
+                }
+                v.parent.requestDisallowInterceptTouchEvent(false)
+                if (action == MotionEvent.ACTION_UP) v.performClick() else touchHeld = false
+            }
+            true
+        }
+        talk.setOnClickListener {
+            if (touchHeld) {
+                touchHeld = false
+                return@setOnClickListener
+            }
+            val e = host.engine() ?: return@setOnClickListener
+            if (e.handsFree) e.talk(!e.sending) else e.handsFree(true)
+            updateTalk(e)
+        }
     }
 
     /** Structural update: which controls are visible and what the texts say. */
-    void render(Engine e) {
-        boolean ringing = e.state.equals("ringing");
-        boolean live = e.state.equals("in_call") || e.state.equals("broadcasting");
+    fun render(e: Engine) {
+        val ringing = e.state == "ringing"
+        val live = e.state == "in_call" || e.state == "broadcasting"
+        val peer = e.peer
 
         tag.setText(
-                ringing
-                        ? R.string.tag_incoming
-                        : e.broadcast ? R.string.tag_announcement : R.string.tag_call);
+            when {
+                ringing -> R.string.tag_incoming
+                e.broadcast -> R.string.tag_announcement
+                else -> R.string.tag_call
+            }
+        )
         glyph.setImageResource(
-                e.broadcast
-                        ? R.drawable.ic_volume_up
-                        : e.peer == null
-                                ? R.drawable.ic_call
-                                : RoomIcons.drawable(config.icon(e.peer.id)));
-        name.setText(
-                e.state.equals("broadcasting")
-                        ? e.announcementTitle
-                        : e.peer == null
-                                ? root.getContext().getString(R.string.fallback_kiosk)
-                                : config.display(e.peer));
-        status.setText(statusText(e));
+            when {
+                e.broadcast -> R.drawable.ic_volume_up
+                peer == null -> R.drawable.ic_call
+                else -> RoomIcons.drawable(config.icon(peer.id))
+            }
+        )
+        name.text =
+            when {
+                e.state == "broadcasting" -> e.announcementTitle
+                peer == null -> root.context.getString(R.string.fallback_kiosk)
+                else -> config.display(peer)
+            }
+        status.text = statusText(e)
 
-        boolean showError = !e.detail.isEmpty() && !live;
-        error.setVisibility(showError ? View.VISIBLE : View.GONE);
-        error.setText(e.detail);
-        trust.setVisibility(
-                e.peer != null && !e.peer.candidatePin.isEmpty() ? View.VISIBLE : View.GONE);
+        val showError = e.detail.isNotEmpty() && !live
+        error.visibility = if (showError) View.VISIBLE else View.GONE
+        error.text = e.detail
+        trust.visibility =
+            if (peer != null && peer.candidatePin.isNotEmpty()) View.VISIBLE else View.GONE
 
-        accept.setVisibility(ringing ? View.VISIBLE : View.GONE);
-        boolean cameraUsable = e.peerVideo && !e.broadcast && e.cameraReady();
-        acceptVideo.setVisibility(ringing && cameraUsable ? View.VISIBLE : View.GONE);
-        boolean callUnderway =
-                e.state.equals("calling") || e.state.equals("connecting") || e.state.equals("in_call");
-        camera.setVisibility(callUnderway && cameraUsable ? View.VISIBLE : View.GONE);
-        switchCamera.setVisibility(
-                callUnderway && cameraUsable && e.cameraOn && e.video.canSwitchCamera()
-                        ? View.VISIBLE
-                        : View.GONE);
-        camera.setChecked(e.cameraOn);
-        String cameraLabel =
-                root.getContext()
-                        .getString(e.cameraOn ? R.string.camera_turn_off : R.string.camera_turn_on);
-        camera.setContentDescription(cameraLabel);
-        camera.setTooltipText(cameraLabel);
-        renderVideo(e);
-        full.mic.setVisibility(live ? View.VISIBLE : View.GONE);
-        full.speaker.setVisibility(live ? View.VISIBLE : View.GONE);
-        full.camera.setVisibility(camera.getVisibility());
-        full.camera.setChecked(e.cameraOn);
-        full.camera.setContentDescription(cameraLabel);
-        full.camera.setTooltipText(cameraLabel);
-        full.switchCamera.setVisibility(switchCamera.getVisibility());
+        accept.visibility = if (ringing) View.VISIBLE else View.GONE
+        val cameraUsable = e.peerVideo && !e.broadcast && e.cameraReady()
+        acceptVideo.visibility = if (ringing && cameraUsable) View.VISIBLE else View.GONE
+        val callUnderway = e.state == "calling" || e.state == "connecting" || e.state == "in_call"
+        camera.visibility = if (callUnderway && cameraUsable) View.VISIBLE else View.GONE
+        switchCamera.visibility =
+            if (callUnderway && cameraUsable && e.cameraOn && e.video.canSwitchCamera())
+                View.VISIBLE
+            else View.GONE
+        camera.isChecked = e.cameraOn
+        val cameraLabel =
+            root.context.getString(
+                if (e.cameraOn) R.string.camera_turn_off else R.string.camera_turn_on
+            )
+        camera.contentDescription = cameraLabel
+        camera.tooltipText = cameraLabel
+        renderVideo(e)
+        full.mic.visibility = if (live) View.VISIBLE else View.GONE
+        full.speaker.visibility = if (live) View.VISIBLE else View.GONE
+        full.camera.visibility = camera.visibility
+        full.camera.isChecked = e.cameraOn
+        full.camera.contentDescription = cameraLabel
+        full.camera.tooltipText = cameraLabel
+        full.switchCamera.visibility = switchCamera.visibility
         // A video call opens in full screen once, as it is answered; leaving it stays left.
-        if (e.state.equals("in_call")
-                && !e.broadcast
-                && FullScreenVideo.possible(e)
-                && !e.callId.equals(fullScreenCall)
-                && !(root.getContext() instanceof Activity a && a.isInPictureInPictureMode())) {
-            fullScreenCall = e.callId;
-            full.enter();
+        val activity = root.context as? Activity
+        if (e.state == "in_call" &&
+            !e.broadcast &&
+            FullScreenVideo.possible(e) &&
+            e.callId != fullScreenCall &&
+            activity?.isInPictureInPictureMode != true
+        ) {
+            fullScreenCall = e.callId
+            full.enter()
         }
-        full.render(e);
-        talk.setVisibility(live ? View.VISIBLE : View.GONE);
-        speaker.setVisibility(live ? View.VISIBLE : View.GONE);
-        pushToTalk.setVisibility(live ? View.VISIBLE : View.GONE);
-        controls.setVisibility(
-                camera.getVisibility() == View.VISIBLE || speaker.getVisibility() == View.VISIBLE
-                        ? View.VISIBLE
-                        : View.GONE);
-        hint.setVisibility(live ? View.VISIBLE : View.GONE);
+        full.render(e)
+        talk.visibility = if (live) View.VISIBLE else View.GONE
+        speaker.visibility = if (live) View.VISIBLE else View.GONE
+        pushToTalk.visibility = if (live) View.VISIBLE else View.GONE
+        controls.isVisible = camera.isVisible || speaker.isVisible
+        hint.visibility = if (live) View.VISIBLE else View.GONE
 
-        if (live) updateTalk(e);
+        if (live) updateTalk(e)
 
-        if (ringing) {
-            decline.setText(R.string.decline);
-            finishReason = R.string.msg_call_declined;
-        } else if (live) {
-            decline.setText(R.string.end_call);
-            finishReason = R.string.msg_call_ended;
-        } else {
-            decline.setText(e.broadcast ? R.string.close_announcement : R.string.cancel_call);
-            finishReason = R.string.msg_call_ended;
+        when {
+            ringing -> {
+                decline.setText(R.string.decline)
+                finishReason = R.string.msg_call_declined
+            }
+            live -> {
+                decline.setText(R.string.end_call)
+                finishReason = R.string.msg_call_ended
+            }
+            else -> {
+                decline.setText(
+                    if (e.broadcast) R.string.close_announcement else R.string.cancel_call
+                )
+                finishReason = R.string.msg_call_ended
+            }
         }
     }
 
     /** Where the kiosk's picture is on screen, or null when it is not shown. */
-    Rect farBounds() {
-        if (full.shown()) return full.farBounds();
-        Rect r = new Rect();
-        return farView.isShown() && farView.getGlobalVisibleRect(r) ? r : null;
-    }
+    fun farBounds(): Rect? = if (full.shown()) full.farBounds() else bounds(farView)
 
     /** Where this phone's camera is on screen, or null when it is not shown. */
-    Rect selfBounds() {
-        if (full.shown()) return full.selfBounds();
-        Rect r = new Rect();
-        return selfView.isShown() && selfView.getGlobalVisibleRect(r) ? r : null;
+    fun selfBounds(): Rect? = if (full.shown()) full.selfBounds() else bounds(selfView)
+
+    private fun bounds(view: View): Rect? {
+        val r = Rect()
+        return if (view.isShown && view.getGlobalVisibleRect(r)) r else null
     }
 
     /** The picture area: the other side's picture with this side's camera in the corner. */
-    private void renderVideo(Engine e) {
-        boolean show = e.cameraOn || e.farCamera;
-        video.setVisibility(show ? View.VISIBLE : View.GONE);
-        avatar.setVisibility(show ? View.GONE : View.VISIBLE);
-        farView.setVisibility(e.farCamera ? View.VISIBLE : View.INVISIBLE);
-        selfCard.setVisibility(e.cameraOn ? View.VISIBLE : View.GONE);
-        fullscreen.setVisibility(FullScreenVideo.possible(e) ? View.VISIBLE : View.GONE);
-        shownFarWidth = shownFarHeight = shownSelfWidth = shownSelfHeight = -1;
-        if (show) layoutVideo(e);
-        updateVideoNote(e);
+    private fun renderVideo(e: Engine) {
+        val show = e.cameraOn || e.farCamera
+        video.visibility = if (show) View.VISIBLE else View.GONE
+        avatar.visibility = if (show) View.GONE else View.VISIBLE
+        farView.visibility = if (e.farCamera) View.VISIBLE else View.INVISIBLE
+        selfCard.visibility = if (e.cameraOn) View.VISIBLE else View.GONE
+        fullscreen.visibility = if (FullScreenVideo.possible(e)) View.VISIBLE else View.GONE
+        shownFarWidth = -1
+        shownFarHeight = -1
+        shownSelfWidth = -1
+        shownSelfHeight = -1
+        if (show) layoutVideo(e)
+        updateVideoNote(e)
     }
 
     /** Sizes the picture area to the pictures' shapes; they change when either phone turns. */
-    private void layoutVideo(Engine e) {
-        VideoPipe v = e.video;
-        int farWidth = v.farWidth, farHeight = v.farHeight;
-        int selfWidth = v.selfWidth, selfHeight = v.selfHeight;
-        int maxHeight = maxVideoHeight();
-        if (farWidth == shownFarWidth
-                && farHeight == shownFarHeight
-                && selfWidth == shownSelfWidth
-                && selfHeight == shownSelfHeight
-                && maxHeight == shownMaxHeight) return;
-        int available = root.getWidth() > 0 ? root.getWidth() : root.getResources().getDisplayMetrics().widthPixels;
-        float density = root.getResources().getDisplayMetrics().density;
+    private fun layoutVideo(e: Engine) {
+        val v = e.video
+        val farWidth = v.farWidth
+        val farHeight = v.farHeight
+        val selfWidth = v.selfWidth
+        val selfHeight = v.selfHeight
+        val maxHeight = maxVideoHeight()
+        if (farWidth == shownFarWidth &&
+            farHeight == shownFarHeight &&
+            selfWidth == shownSelfWidth &&
+            selfHeight == shownSelfHeight &&
+            maxHeight == shownMaxHeight
+        ) return
+        val metrics = root.resources.displayMetrics
+        val available = if (root.width > 0) root.width else metrics.widthPixels
+        val density = metrics.density
         // The card around the picture has 16dp padding.
-        int width = Math.max(1, available - Math.round(32 * density));
-        int frameHeight =
-                farWidth > 0 && farHeight > 0
-                        ? Math.min(maxHeight, Math.round((float) width * farHeight / farWidth))
-                        : Math.min(maxHeight, width * 3 / 4);
-        setSize(video, ViewGroup.LayoutParams.MATCH_PARENT, frameHeight);
+        val width = max(1, available - (32 * density).roundToInt())
+        val frameHeight =
+            if (farWidth > 0 && farHeight > 0)
+                min(maxHeight, (width.toFloat() * farHeight / farWidth).roundToInt())
+            else min(maxHeight, width * 3 / 4)
+        setSize(video, ViewGroup.LayoutParams.MATCH_PARENT, frameHeight)
         if (farWidth > 0 && farHeight > 0) {
-            float scale = Math.min((float) width / farWidth, (float) frameHeight / farHeight);
-            setSize(farView, Math.round(farWidth * scale), Math.round(farHeight * scale));
-        } else setSize(farView, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
-        int selfLong = Math.round(128 * density);
+            val scale = min(width.toFloat() / farWidth, frameHeight.toFloat() / farHeight)
+            setSize(farView, (farWidth * scale).roundToInt(), (farHeight * scale).roundToInt())
+        } else
+            setSize(farView, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        val selfLong = (128 * density).roundToInt()
         if (selfWidth > 0 && selfHeight > 0) {
-            if (selfHeight >= selfWidth) setSize(selfCard, selfLong * selfWidth / selfHeight, selfLong);
-            else setSize(selfCard, selfLong, selfLong * selfHeight / selfWidth);
+            if (selfHeight >= selfWidth) setSize(selfCard, selfLong * selfWidth / selfHeight, selfLong)
+            else setSize(selfCard, selfLong, selfLong * selfHeight / selfWidth)
         }
-        shownFarWidth = farWidth;
-        shownFarHeight = farHeight;
-        shownSelfWidth = selfWidth;
-        shownSelfHeight = selfHeight;
-        shownMaxHeight = maxHeight;
+        shownFarWidth = farWidth
+        shownFarHeight = farHeight
+        shownSelfWidth = selfWidth
+        shownSelfHeight = selfHeight
+        shownMaxHeight = maxHeight
     }
 
     /**
      * The picture gets what the screen has left beside the rest of the call screen, so the end
      * button stays in view without scrolling; at least 160dp.
      */
-    private int maxVideoHeight() {
-        float density = root.getResources().getDisplayMetrics().density;
-        View scroll = root.getRootView().findViewById(R.id.scroll);
-        if (scroll == null || scroll.getHeight() == 0 || root.getHeight() == 0)
-            return Math.round(root.getResources().getDisplayMetrics().heightPixels * 0.3f);
-        int others = root.getHeight() - (video.getVisibility() == View.VISIBLE ? video.getHeight() : 0);
+    private fun maxVideoHeight(): Int {
+        val metrics = root.resources.displayMetrics
+        val density = metrics.density
+        val scroll = root.rootView.findViewById<View>(R.id.scroll)
+        if (scroll == null || scroll.height == 0 || root.height == 0)
+            return (metrics.heightPixels * 0.3f).roundToInt()
+        val others = root.height - if (video.isVisible) video.height else 0
         // The 16dp padding around the call screen, above and below.
-        int room =
-                scroll.getHeight()
-                        - scroll.getPaddingTop()
-                        - scroll.getPaddingBottom()
-                        - Math.round(32 * density)
-                        - others;
-        return Math.max(Math.round(160 * density), room);
+        val room =
+            scroll.height -
+                scroll.paddingTop -
+                scroll.paddingBottom -
+                (32 * density).roundToInt() -
+                others
+        return max((160 * density).roundToInt(), room)
     }
 
-    private static void setSize(View view, int width, int height) {
-        ViewGroup.LayoutParams p = view.getLayoutParams();
-        if (p.width == width && p.height == height) return;
-        p.width = width;
-        p.height = height;
-        view.setLayoutParams(p);
-    }
-
-    private void updateVideoNote(Engine e) {
-        int note = 0;
-        if (!e.farCamera) note = e.cameraOn ? R.string.video_far_off : 0;
-        else if (!e.video.farShown) note = R.string.video_waiting;
-        else if (System.currentTimeMillis() - e.lastFarFrame > VIDEO_STALL_MS)
-            note = R.string.video_reconnecting;
-        videoNote.setVisibility(note == 0 ? View.GONE : View.VISIBLE);
-        if (note != 0) videoNote.setText(note);
-        full.showNote(note);
+    private fun updateVideoNote(e: Engine) {
+        val note =
+            when {
+                !e.farCamera -> if (e.cameraOn) R.string.video_far_off else 0
+                !e.video.farShown -> R.string.video_waiting
+                System.currentTimeMillis() - e.lastFarFrame > VIDEO_STALL_MS ->
+                    R.string.video_reconnecting
+                else -> 0
+            }
+        videoNote.visibility = if (note == 0) View.GONE else View.VISIBLE
+        if (note != 0) videoNote.setText(note)
+        full.showNote(note)
     }
 
     /** Leaves full screen, when the call is over. */
-    void leaveFullScreen() {
-        full.leave();
+    fun leaveFullScreen() {
+        full.leave()
     }
 
     /** Cheap per-tick update: elapsed time and level meter. */
-    void tick(Engine e) {
-        long seconds = e.since == 0 ? 0 : (System.currentTimeMillis() - e.since) / 1000;
-        timer.setText(String.format(Locale.ROOT, "%02d:%02d", seconds / 60, seconds % 60));
-        meter.invalidate();
-        if (video.getVisibility() == View.VISIBLE) {
-            layoutVideo(e);
-            updateVideoNote(e);
+    fun tick(e: Engine) {
+        val seconds = if (e.since == 0L) 0 else (System.currentTimeMillis() - e.since) / 1000
+        timer.text = String.format(Locale.ROOT, "%02d:%02d", seconds / 60, seconds % 60)
+        meter.invalidate()
+        if (video.isVisible) {
+            layoutVideo(e)
+            updateVideoNote(e)
         }
-        if (full.shown()) full.layout(e);
-        int turned = displayRotation();
+        if (full.shown()) full.layout(e)
+        val turned = displayRotation()
         if (turned != rotation) {
-            rotation = turned;
-            e.video.rotation(turned);
+            rotation = turned
+            e.video.rotation(turned)
         }
     }
 
-    private int displayRotation() {
-        Display display = root.getDisplay();
-        return display == null ? 0 : display.getRotation() * 90;
+    private fun displayRotation(): Int = (root.display?.rotation ?: 0) * 90
+
+    private fun statusText(e: Engine): String {
+        val res =
+            when (e.state) {
+                "calling" -> R.string.status_calling
+                "ringing" -> R.string.status_ringing
+                "connecting" -> R.string.status_connecting
+                "listening" -> R.string.status_listening
+                "broadcasting" -> return e.detail
+                else ->
+                    if (e.reconnecting) R.string.status_reconnecting
+                    else R.string.status_connected
+            }
+        return root.context.getString(res)
     }
 
-    private String statusText(Engine e) {
-        int res;
-        switch (e.state) {
-            case "calling":
-                res = R.string.status_calling;
-                break;
-            case "ringing":
-                res = R.string.status_ringing;
-                break;
-            case "connecting":
-                res = R.string.status_connecting;
-                break;
-            case "listening":
-                res = R.string.status_listening;
-                break;
-            case "broadcasting":
-                return e.detail;
-            default:
-                res = e.reconnecting ? R.string.status_reconnecting : R.string.status_connected;
+    private fun updateTalk(e: Engine) {
+        val mic = e.audio.microphoneAvailable
+        talk.isEnabled = mic
+        pushToTalk.isEnabled = mic
+        when {
+            !mic -> {
+                talk.setText(R.string.talk_unavailable)
+                hint.setText(R.string.mic_unavailable_hint)
+            }
+            e.handsFree -> {
+                talk.setText(if (e.sending) R.string.talk_mute else R.string.talk_unmute)
+                hint.setText(if (e.sending) R.string.hint_handsfree_on else R.string.hint_muted)
+            }
+            else -> {
+                talk.setText(if (e.sending) R.string.talk_speaking else R.string.talk_hold)
+                hint.setText(if (e.sending) R.string.hint_transmitting else R.string.hint_hold)
+            }
         }
-        return root.getContext().getString(res);
+        pushToTalk.isChecked = !e.handsFree
+        full.mic.isEnabled = mic
+        full.mic.isChecked = mic && e.sending
+        full.mic.setIconResource(if (mic && e.sending) R.drawable.ic_mic else R.drawable.ic_mic_off)
+        full.mic.contentDescription = talk.text
+        full.mic.tooltipText = talk.text
+        speaker.isChecked = e.speaker
+        full.speaker.isChecked = e.speaker
     }
 
-    private void updateTalk(Engine e) {
-        boolean mic = e.audio.microphoneAvailable;
-        talk.setEnabled(mic);
-        pushToTalk.setEnabled(mic);
-        if (!mic) {
-            talk.setText(R.string.talk_unavailable);
-            hint.setText(R.string.mic_unavailable_hint);
-        } else if (e.handsFree) {
-            talk.setText(e.sending ? R.string.talk_mute : R.string.talk_unmute);
-            hint.setText(e.sending ? R.string.hint_handsfree_on : R.string.hint_muted);
-        } else {
-            talk.setText(e.sending ? R.string.talk_speaking : R.string.talk_hold);
-            hint.setText(e.sending ? R.string.hint_transmitting : R.string.hint_hold);
+    private companion object {
+        /** A picture that stopped arriving for this long says so instead of freezing silently. */
+        const val VIDEO_STALL_MS = 3000L
+
+        fun setSize(view: View, width: Int, height: Int) {
+            val p = view.layoutParams
+            if (p.width == width && p.height == height) return
+            p.width = width
+            p.height = height
+            view.layoutParams = p
         }
-        pushToTalk.setChecked(!e.handsFree);
-        full.mic.setEnabled(mic);
-        full.mic.setChecked(mic && e.sending);
-        full.mic.setIconResource(mic && e.sending ? R.drawable.ic_mic : R.drawable.ic_mic_off);
-        full.mic.setContentDescription(talk.getText());
-        full.mic.setTooltipText(talk.getText());
-        speaker.setChecked(e.speaker);
-        full.speaker.setChecked(e.speaker);
     }
 }

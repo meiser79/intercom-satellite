@@ -1,79 +1,72 @@
-package me.meiser79.intercomsatellite;
+package me.meiser79.intercomsatellite
 
-import java.io.*;
-import java.nio.charset.StandardCharsets;
-import java.util.Map;
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.io.InputStream
 
 /** NanoHTTPD does not decode chunked request bodies. Consume one bounded JSON body. */
-final class HttpBody {
-    static final int LIMIT = 65536;
+internal object HttpBody {
+    const val LIMIT = 65536
 
-    static final class Invalid extends IOException {
-        final int code;
+    class Invalid(val code: Int) : IOException()
 
-        Invalid(int code) {
-            this.code = code;
-        }
-    }
-
-    static String read(InputStream input, Map<String, String> headers) throws IOException {
-        String transfer = headers.get("transfer-encoding"), length = headers.get("content-length");
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
+    fun read(input: InputStream, headers: Map<String, String?>): String {
+        val transfer = headers["transfer-encoding"]
+        val length = headers["content-length"]
+        val out = ByteArrayOutputStream()
         if (transfer != null) {
-            if (length != null || !transfer.trim().equalsIgnoreCase("chunked"))
-                throw new Invalid(400);
-            for (int count = 0; count < 1024; count++) {
-                String line = line(input);
-                String sizeText = line.split(";", 2)[0];
-                if (!sizeText.matches("[0-9a-fA-F]{1,8}")) throw new Invalid(400);
-                long size = Long.parseLong(sizeText, 16);
-                if (size > LIMIT - out.size()) throw new Invalid(413);
-                if (size == 0) {
-                    int trailers = 0;
-                    String trailer;
+            if (length != null || !transfer.trim().equals("chunked", ignoreCase = true))
+                throw Invalid(400)
+            repeat(1024) {
+                val sizeText = line(input).split(";", limit = 2)[0]
+                if (!sizeText.matches(Regex("[0-9a-fA-F]{1,8}"))) throw Invalid(400)
+                val size = sizeText.toLong(16)
+                if (size > LIMIT - out.size()) throw Invalid(413)
+                if (size == 0L) {
+                    var trailers = 0
                     do {
-                        trailer = line(input);
-                        trailers += trailer.length() + 2;
-                        if (trailers > 8192) throw new Invalid(413);
-                    } while (!trailer.isEmpty());
-                    return new String(out.toByteArray(), StandardCharsets.UTF_8);
+                        val trailer = line(input)
+                        trailers += trailer.length + 2
+                        if (trailers > 8192) throw Invalid(413)
+                    } while (trailer.isNotEmpty())
+                    return out.toString(Charsets.UTF_8.name())
                 }
-                copy(input, out, (int) size);
-                if (input.read() != '\r' || input.read() != '\n') throw new Invalid(400);
+                copy(input, out, size.toInt())
+                if (input.read() != '\r'.code || input.read() != '\n'.code) throw Invalid(400)
             }
-            throw new Invalid(413);
+            throw Invalid(413)
         }
-        if (length == null || !length.matches("[0-9]{1,10}")) throw new Invalid(400);
-        long size = Long.parseLong(length);
-        if (size > LIMIT) throw new Invalid(413);
-        copy(input, out, (int) size);
-        return new String(out.toByteArray(), StandardCharsets.UTF_8);
+        if (length == null || !length.matches(Regex("[0-9]{1,10}"))) throw Invalid(400)
+        val size = length.toLong()
+        if (size > LIMIT) throw Invalid(413)
+        copy(input, out, size.toInt())
+        return out.toString(Charsets.UTF_8.name())
     }
 
-    private static String line(InputStream input) throws IOException {
-        StringBuilder b = new StringBuilder();
-        while (b.length() < 1024) {
-            int c = input.read();
-            if (c < 0) throw new Invalid(400);
-            if (c == '\r') {
-                if (input.read() != '\n') throw new Invalid(400);
-                return b.toString();
+    private fun line(input: InputStream): String {
+        val b = StringBuilder()
+        while (b.length < 1024) {
+            val c = input.read()
+            if (c < 0) throw Invalid(400)
+            if (c == '\r'.code) {
+                if (input.read() != '\n'.code) throw Invalid(400)
+                return b.toString()
             }
-            if (c == '\n') throw new Invalid(400);
-            b.append((char) c);
+            if (c == '\n'.code) throw Invalid(400)
+            b.append(c.toChar())
         }
-        throw new Invalid(413);
+        throw Invalid(413)
     }
 
-    private static void copy(InputStream input, ByteArrayOutputStream out, int length)
-            throws IOException {
-        byte[] buffer = new byte[Math.min(4096, Math.max(1, length))];
-        while (length > 0) {
-            int n = input.read(buffer, 0, Math.min(length, buffer.length));
-            if (n < 0) throw new Invalid(400);
-            if (n == 0) continue;
-            out.write(buffer, 0, n);
-            length -= n;
+    private fun copy(input: InputStream, out: ByteArrayOutputStream, length: Int) {
+        var left = length
+        val buffer = ByteArray(minOf(4096, maxOf(1, left)))
+        while (left > 0) {
+            val n = input.read(buffer, 0, minOf(left, buffer.size))
+            if (n < 0) throw Invalid(400)
+            if (n == 0) continue
+            out.write(buffer, 0, n)
+            left -= n
         }
     }
 }

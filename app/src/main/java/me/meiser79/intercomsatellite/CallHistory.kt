@@ -1,75 +1,58 @@
-package me.meiser79.intercomsatellite;
+package me.meiser79.intercomsatellite
 
-import android.content.SharedPreferences;
+import android.content.SharedPreferences
+import androidx.core.content.edit
+import org.json.JSONArray
+import org.json.JSONObject
 
-import org.json.JSONArray;
-import org.json.JSONObject;
-
-import java.util.ArrayList;
-
-final class CallHistory {
-    private final SharedPreferences prefs;
-
-    CallHistory(SharedPreferences prefs) {
-        this.prefs = prefs;
-    }
-
-    synchronized void add(
-            Peer peer,
-            boolean outgoing,
-            boolean announcement,
-            long started,
-            long connected,
-            String result) {
-        if (prefs == null || peer == null) return;
-        JSONArray old = read(), items = new JSONArray();
+internal class CallHistory(private val prefs: SharedPreferences?) {
+    @Synchronized
+    fun add(
+        peer: Peer?,
+        outgoing: Boolean,
+        announcement: Boolean,
+        started: Long,
+        connected: Long,
+        result: String?,
+    ) {
+        if (prefs == null || peer == null) return
+        val old = read()
+        val items = JSONArray()
         items.put(
-                Wire.obj(
-                        "id",
-                        peer.id,
-                        "name",
-                        peer.name,
-                        "host",
-                        peer.host,
-                        "port",
-                        peer.adminPort,
-                        "tls",
-                        peer.adminTls,
-                        "out",
-                        outgoing,
-                        "announcement",
-                        announcement,
-                        "at",
-                        started,
-                        "seconds",
-                        connected == 0
-                                ? 0
-                                : Math.max(0, (System.currentTimeMillis() - connected) / 1000),
-                        "result",
-                        result));
-        for (int i = 0; i < old.length() && i < 99; i++) items.put(old.optJSONObject(i));
-        prefs.edit().putString("history", items.toString()).apply();
+            Wire.obj(
+                "id", peer.id,
+                "name", peer.name,
+                "host", peer.host,
+                "port", peer.adminPort,
+                "tls", peer.adminTls,
+                "out", outgoing,
+                "announcement", announcement,
+                "at", started,
+                "seconds",
+                if (connected == 0L) 0L
+                else maxOf(0L, (System.currentTimeMillis() - connected) / 1000),
+                "result", result,
+            )
+        )
+        for (i in 0 until minOf(old.length(), 99)) items.put(old.optJSONObject(i))
+        prefs.edit { putString("history", items.toString()) }
     }
 
-    synchronized ArrayList<JSONObject> entries() {
-        ArrayList<JSONObject> out = new ArrayList<>();
-        JSONArray data = read();
-        for (int i = 0; i < data.length(); i++) {
-            JSONObject row = data.optJSONObject(i);
-            if (row != null) out.add(row);
-        }
-        return out;
+    @Synchronized
+    fun entries(): ArrayList<JSONObject> {
+        val data = read()
+        return (0 until data.length()).mapNotNullTo(ArrayList()) { data.optJSONObject(it) }
     }
 
-    synchronized void clear() {
-        if (prefs != null) prefs.edit().remove("history").apply();
+    @Synchronized
+    fun clear() {
+        prefs?.edit { remove("history") }
     }
 
-    private JSONArray read() {
+    private fun read(): JSONArray =
         try {
-            return new JSONArray(prefs == null ? "[]" : prefs.getString("history", "[]"));
-        } catch (Exception ignored) {
-            return new JSONArray();
+            JSONArray(prefs?.getString("history", "[]") ?: "[]")
+        } catch (ignored: Exception) {
+            JSONArray()
         }
-    }
 }

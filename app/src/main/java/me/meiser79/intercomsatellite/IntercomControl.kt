@@ -1,44 +1,46 @@
-package me.meiser79.intercomsatellite;
+package me.meiser79.intercomsatellite
 
-import android.Manifest;
-import android.content.Context;
-import android.content.Intent;
-import android.os.Build;
-
-import androidx.appcompat.app.AppCompatActivity;
+import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import androidx.appcompat.app.AppCompatActivity
 
 /** Starts, reloads and stops the foreground service. */
-final class IntercomControl {
-    private IntercomControl() {}
-
-    static void enable(AppCompatActivity activity, PermissionHelper permissions) {
+internal object IntercomControl {
+    fun enable(activity: AppCompatActivity, permissions: PermissionHelper) {
         if (Build.VERSION.SDK_INT >= 33) {
             permissions.require(
-                    Manifest.permission.POST_NOTIFICATIONS,
-                    R.string.toast_notifications_denied,
-                    true,
-                    () -> start(activity));
+                Manifest.permission.POST_NOTIFICATIONS,
+                R.string.toast_notifications_denied,
+                true,
+            ) {
+                start(activity)
+            }
         } else {
-            start(activity);
+            start(activity)
         }
     }
 
-    private static void start(Context context) {
+    private fun start(context: Context) {
         try {
             context.startForegroundService(
-                    new Intent(context, IntercomService.class).setAction(IntercomService.ENABLE));
-        } catch (RuntimeException e) {
-            Ui.toast(context, context.getString(R.string.toast_start_failed, e.getMessage()));
+                Intent(context, IntercomService::class.java).setAction(IntercomService.ENABLE)
+            )
+        } catch (e: RuntimeException) {
+            Ui.toast(context, context.getString(R.string.toast_start_failed, e.message))
         }
     }
 
-    static void reload(Context context) {
+    fun reload(context: Context) {
         context.startService(
-                new Intent(context, IntercomService.class).setAction(IntercomService.RELOAD));
+            Intent(context, IntercomService::class.java).setAction(IntercomService.RELOAD)
+        )
     }
 
-    static void stop(Context context) {
+    fun stop(context: Context) {
         context.startService(
-                new Intent(context, IntercomService.class).setAction(IntercomService.STOP));
+            Intent(context, IntercomService::class.java).setAction(IntercomService.STOP)
+        )
     }
 }

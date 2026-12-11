@@ -1,26 +1,17 @@
-package me.meiser79.intercomsatellite;
+package me.meiser79.intercomsatellite
 
-import android.content.Context;
-
-import androidx.annotation.PluralsRes;
-import androidx.annotation.StringRes;
+import android.content.Context
+import androidx.annotation.PluralsRes
+import androidx.annotation.StringRes
 
 /**
  * Localized texts for code that has no Activity (engine, services, telecom callbacks). Unit tests
  * subclass it to supply texts without an Android Context.
  */
-class Messages {
-    private final Context context;
+internal open class Messages(private val context: Context?) {
+    open fun get(@StringRes id: Int, vararg args: Any?): String =
+        if (args.isEmpty()) context!!.getString(id) else context!!.getString(id, *args)
 
-    Messages(Context context) {
-        this.context = context;
-    }
-
-    String get(@StringRes int id, Object... args) {
-        return args.length == 0 ? context.getString(id) : context.getString(id, args);
-    }
-
-    String plural(@PluralsRes int id, int count, Object... args) {
-        return context.getResources().getQuantityString(id, count, args);
-    }
+    open fun plural(@PluralsRes id: Int, count: Int, vararg args: Any?): String =
+        context!!.resources.getQuantityString(id, count, *args)
 }

@@ -1,73 +1,69 @@
-package me.meiser79.intercomsatellite;
+package me.meiser79.intercomsatellite
 
-import android.app.PendingIntent;
-import android.appwidget.AppWidgetManager;
-import android.appwidget.AppWidgetProvider;
-import android.content.ComponentName;
-import android.content.Context;
-import android.content.Intent;
-import android.content.SharedPreferences;
-import android.widget.RemoteViews;
+import android.app.PendingIntent
+import android.appwidget.AppWidgetManager
+import android.appwidget.AppWidgetProvider
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.widget.RemoteViews
+import androidx.core.content.edit
 
 /** Home-screen shortcut that starts an announcement to all kiosks or one room group. */
-public final class AnnounceWidget extends AppWidgetProvider {
-    /** Target of a widget that announces to every available kiosk. */
-    static final String ALL = "*";
+class AnnounceWidget : AppWidgetProvider() {
+    override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
+        for (id in ids) update(context, id)
+    }
 
-    static void update(Context context, int widgetId) {
-        Config config = new Config(context);
-        String target = config.announceTarget(widgetId);
-        String name = title(context, target);
-        if (name == null) name = context.getString(R.string.widget_select_group);
-        RemoteViews view = new RemoteViews(context.getPackageName(), R.layout.announce_widget);
-        view.setTextViewText(R.id.widget_name, name);
-        view.setImageViewResource(
-                R.id.widget_icon, ALL.equals(target) ? R.drawable.ic_room_home : R.drawable.ic_group);
-        view.setContentDescription(
-                R.id.widget_announce, context.getString(R.string.announce_description, name));
-        Intent open =
-                new Intent(context, MainActivity.class)
-                        .putExtra("announce", target)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-        PendingIntent announce =
+    override fun onDeleted(context: Context, ids: IntArray) {
+        Config(context).prefs.edit { for (id in ids) remove("announceWidget:$id") }
+    }
+
+    companion object {
+        /** Target of a widget that announces to every available kiosk. */
+        const val ALL = "*"
+
+        fun update(context: Context, widgetId: Int) {
+            val target = Config(context).announceTarget(widgetId)
+            val name = title(context, target) ?: context.getString(R.string.widget_select_group)
+            val view = RemoteViews(context.packageName, R.layout.announce_widget)
+            view.setTextViewText(R.id.widget_name, name)
+            view.setImageViewResource(
+                R.id.widget_icon,
+                if (ALL == target) R.drawable.ic_room_home else R.drawable.ic_group,
+            )
+            view.setContentDescription(
+                R.id.widget_announce,
+                context.getString(R.string.announce_description, name),
+            )
+            val open =
+                Intent(context, MainActivity::class.java)
+                    .putExtra("announce", target)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            val announce =
                 PendingIntent.getActivity(
-                        context,
-                        -1 - widgetId,
-                        open,
-                        PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-        view.setOnClickPendingIntent(R.id.widget_root, announce);
-        view.setOnClickPendingIntent(R.id.widget_announce, announce);
-        AppWidgetManager.getInstance(context).updateAppWidget(widgetId, view);
-    }
+                    context,
+                    -1 - widgetId,
+                    open,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+            view.setOnClickPendingIntent(R.id.widget_root, announce)
+            view.setOnClickPendingIntent(R.id.widget_announce, announce)
+            AppWidgetManager.getInstance(context).updateAppWidget(widgetId, view)
+        }
 
-    /** The name an announcement to {@code target} gets; null when the group no longer exists. */
-    static String title(Context context, String target) {
-        if (ALL.equals(target)) return context.getString(R.string.announce_title_all);
-        RoomGroups.Group group = group(context, target);
-        return group == null ? null : group.name;
-    }
+        /** The name an announcement to [target] gets; null when the group no longer exists. */
+        fun title(context: Context, target: String?): String? =
+            if (ALL == target) context.getString(R.string.announce_title_all)
+            else group(context, target)?.name
 
-    static RoomGroups.Group group(Context context, String id) {
-        for (RoomGroups.Group g : new RoomGroups(new Config(context).prefs).list())
-            if (g.id.equals(id)) return g;
-        return null;
-    }
+        fun group(context: Context, id: String?): RoomGroups.Group? =
+            RoomGroups(Config(context).prefs).list().firstOrNull { it.id == id }
 
-    static void refreshAll(Context context) {
-        AppWidgetManager manager = AppWidgetManager.getInstance(context);
-        for (int id : manager.getAppWidgetIds(new ComponentName(context, AnnounceWidget.class)))
-            update(context, id);
-    }
-
-    @Override
-    public void onUpdate(Context context, AppWidgetManager manager, int[] ids) {
-        for (int id : ids) update(context, id);
-    }
-
-    @Override
-    public void onDeleted(Context context, int[] ids) {
-        SharedPreferences.Editor edit = new Config(context).prefs.edit();
-        for (int id : ids) edit.remove("announceWidget:" + id);
-        edit.apply();
+        fun refreshAll(context: Context) {
+            val manager = AppWidgetManager.getInstance(context)
+            for (id in manager.getAppWidgetIds(ComponentName(context, AnnounceWidget::class.java)))
+                update(context, id)
+        }
     }
 }
