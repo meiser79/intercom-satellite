@@ -1,5 +1,6 @@
 package me.meiser79.intercomsatellite
 
+import android.annotation.SuppressLint
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import androidx.core.content.edit
@@ -52,6 +53,11 @@ internal class Tls(private val config: Config) {
         }
     }
 
+    /**
+     * Kiosk certificates are self-signed, so no authority vouches for them: the trust manager takes
+     * exactly the certificate whose SHA-256 fingerprint was confirmed, as SSH does, and nothing else.
+     */
+    @SuppressLint("CustomX509TrustManager")
     fun client(p: Peer, admin: Boolean): OkHttpClient {
         val b =
             OkHttpClient.Builder()
@@ -93,8 +99,9 @@ internal class Tls(private val config: Config) {
         return b.build()
     }
 
-    // This unauthenticated handshake collects a certificate only; it never sends a key, token or
-    // audio.
+    // This unauthenticated handshake collects a certificate only, to show its fingerprint for
+    // confirmation; it never sends a key, token or audio.
+    @SuppressLint("CustomX509TrustManager", "TrustAllX509TrustManager")
     fun inspect(p: Peer, admin: Boolean): String {
         var chain: Array<X509Certificate>? = null
         val tm =

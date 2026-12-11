@@ -245,9 +245,17 @@ class SettingsActivity : AppCompatActivity() {
         Ui.bindRow(rowImport, R.string.row_import, getString(R.string.row_import_hint)) {
             importFile.launch(arrayOf("application/json", "application/octet-stream", "text/plain"))
         }
-        rowVersion.findViewById<ImageView>(R.id.row_icon).setImageResource(R.drawable.ic_info)
-        rowMaintainer.findViewById<ImageView>(R.id.row_icon).setImageResource(R.drawable.ic_person)
-        rowGithub.findViewById<ImageView>(R.id.row_icon).setImageResource(R.drawable.ic_github)
+        for ((row, icon) in
+            listOf(
+                rowVersion to R.drawable.ic_info,
+                rowMaintainer to R.drawable.ic_person,
+                rowGithub to R.drawable.ic_github,
+            )) {
+            row.findViewById<ImageView>(R.id.row_icon).apply {
+                setImageResource(icon)
+                visibility = View.VISIBLE
+            }
+        }
         Ui.bindRow(rowVersion, R.string.row_version, versionName(), null)
         Ui.bindRow(rowMaintainer, R.string.row_maintainer, "Peter Meiser", null)
         Ui.bindRow(rowGithub, R.string.row_github, REPOSITORY) {

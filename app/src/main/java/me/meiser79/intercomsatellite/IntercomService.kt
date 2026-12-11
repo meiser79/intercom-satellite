@@ -623,7 +623,8 @@ class IntercomService : Service() {
      * From the ring to the end of a call the CPU stays awake and Wi-Fi out of its power save, for
      * steady sound and pictures. Between calls Wi-Fi saves power: a call coming in still arrives,
      * a moment later. Since Android 14 the Wi-Fi lock acts as WIFI_MODE_FULL_LOW_LATENCY, which
-     * works only while the app is on screen.
+     * works only while the app is on screen. The wake lock lets go after four hours at the latest,
+     * should a call never end.
      */
     @Suppress("DEPRECATION") // WIFI_MODE_FULL_HIGH_PERF: Android replaces it, see above
     private fun stayAwake(busy: Boolean) {
@@ -631,7 +632,7 @@ class IntercomService : Service() {
             wake =
                 getSystemService(PowerManager::class.java)
                     .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "IntercomSatellite:call")
-                    .apply { acquire() }
+                    .apply { acquire(CALL_WAKE_MAX_MS) }
             val wifi = applicationContext.getSystemService(WIFI_SERVICE) as WifiManager?
             if (wifi != null) {
                 wifiLock =
@@ -755,6 +756,7 @@ class IntercomService : Service() {
         const val HANG_UP = "hangUp"
         const val DISMISS = "dismiss"
         const val RELOAD = "reload"
+        private const val CALL_WAKE_MAX_MS = 4 * 60 * 60 * 1000L
 
         /** The least time between two updates of notification 1. */
         private const val NOTIFY_GAP_MS = 1_000L

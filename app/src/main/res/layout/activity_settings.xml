@@ -438,15 +438,15 @@
 
                     <include
                         android:id="@+id/row_version"
-                        layout="@layout/item_setting_row_icon" />
+                        layout="@layout/item_setting_row" />
 
                     <include
                         android:id="@+id/row_maintainer"
-                        layout="@layout/item_setting_row_icon" />
+                        layout="@layout/item_setting_row" />
 
                     <include
                         android:id="@+id/row_github"
-                        layout="@layout/item_setting_row_icon" />
+                        layout="@layout/item_setting_row" />
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>
         </LinearLayout>
