@@ -1,0 +1,5 @@
+# Commits git blame looks through; GitHub reads this file too.
+# git config blame.ignoreRevsFile .git-blame-ignore-revs
+
+# Move the app to Kotlin
+2b7154bde704c4b3160a2774ac05a53dc14690ba
