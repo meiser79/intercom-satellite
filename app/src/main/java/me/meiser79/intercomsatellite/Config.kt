@@ -1,497 +1,429 @@
-package me.meiser79.intercomsatellite;
+package me.meiser79.intercomsatellite
 
-import android.app.NotificationManager;
-import android.content.Context;
-import android.content.SharedPreferences;
-import android.security.keystore.KeyGenParameterSpec;
-import android.security.keystore.KeyProperties;
-import android.util.Base64;
+import android.app.NotificationManager
+import android.content.Context
+import android.content.SharedPreferences
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import androidx.core.content.edit
+import java.io.File
+import java.io.IOException
+import java.security.KeyStore
+import java.time.Instant
+import java.time.LocalDateTime
+import java.time.ZoneId
+import java.util.UUID
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+import org.json.JSONArray
+import org.json.JSONObject
 
-import org.json.*;
+internal class Config(val prefs: SharedPreferences, private val clock: () -> Long) {
+    private var unknownKiosk = "Kiosk"
+    private var defaultName = "My smartphone"
 
-import java.io.File;
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.security.KeyStore;
-import java.time.LocalDateTime;
-import java.util.Collections;
-import java.util.HashSet;
-import java.util.Set;
-import java.util.UUID;
-import java.util.function.BooleanSupplier;
-import java.util.function.LongSupplier;
-
-import javax.crypto.Cipher;
-import javax.crypto.KeyGenerator;
-import javax.crypto.SecretKey;
-import javax.crypto.spec.GCMParameterSpec;
-
-final class Config {
-    final SharedPreferences prefs;
-    private final LongSupplier clock;
-
-    private String unknownKiosk = "Kiosk";
-    private String defaultName = "My smartphone";
     /** Whether Android's Do not disturb is on; replaced in tests. */
-    BooleanSupplier androidDnd = () -> false;
+    var androidDnd: () -> Boolean = { false }
 
-    Config(Context c) {
-        this(c.getSharedPreferences("intercom", Context.MODE_PRIVATE), System::currentTimeMillis);
-        unknownKiosk = c.getString(R.string.unknown_kiosk);
-        defaultName = c.getString(R.string.default_device_name);
-        NotificationManager nm = c.getSystemService(NotificationManager.class);
-        // Priority only, alarms only and total silence all count as Do not disturb.
-        androidDnd =
-                () ->
-                        nm != null
-                                && nm.getCurrentInterruptionFilter()
-                                        > NotificationManager.INTERRUPTION_FILTER_ALL;
-        if (!installChecked) checkInstall(c, prefs);
+    init {
+        if (!prefs.contains("id")) prefs.edit { putString("id", UUID.randomUUID().toString()) }
     }
 
-    private static volatile boolean installChecked;
-
-    /**
-     * Android backup restores the settings onto a new phone or a reinstall, but this phone's own
-     * identity must not come along: its ID would clash with the old phone's, the shared key was
-     * encrypted with a key that never leaves the old phone's keystore, and widget IDs are per
-     * launcher. A marker outside the backup tells a restore from this installation's own data.
-     */
-    private static synchronized void checkInstall(Context c, SharedPreferences prefs) {
-        if (installChecked) return;
-        File marker = new File(c.getNoBackupFilesDir(), "installed");
-        if (!marker.exists()) {
-            SharedPreferences.Editor edit = prefs.edit();
-            if (prefs.getBoolean("installed", false)) {
-                edit.putString("id", UUID.randomUUID().toString())
-                        .remove("secret")
-                        .remove("relayToken")
-                        .remove("shortcuts");
-                for (String key : prefs.getAll().keySet())
-                    if (key.startsWith("widget:") || key.startsWith("announceWidget:"))
-                        edit.remove(key);
-            }
-            edit.putBoolean("installed", true).commit();
-            try {
-                marker.createNewFile();
-            } catch (IOException ignored) {
-                // Checked again next time.
-                return;
-            }
+    constructor(
+        c: Context
+    ) : this(
+        c.getSharedPreferences("intercom", Context.MODE_PRIVATE),
+        { System.currentTimeMillis() },
+    ) {
+        unknownKiosk = c.getString(R.string.unknown_kiosk)
+        defaultName = c.getString(R.string.default_device_name)
+        val nm = c.getSystemService(NotificationManager::class.java)
+        // Priority only, alarms only and total silence all count as Do not disturb.
+        androidDnd = {
+            nm != null &&
+                nm.currentInterruptionFilter > NotificationManager.INTERRUPTION_FILTER_ALL
         }
-        installChecked = true;
+        if (!installChecked) checkInstall(c, prefs)
     }
 
     /** Placeholder name for a kiosk that is neither aliased nor remembered. */
-    String unknownKiosk() {
-        return unknownKiosk;
+    fun unknownKiosk(): String = unknownKiosk
+
+    fun id(): String = prefs.getString("id", "") ?: ""
+
+    fun name(): String = prefs.getString("name", defaultName) ?: defaultName
+
+    fun tls(): Boolean = prefs.getBoolean("tls", false)
+
+    fun dnd(): Boolean {
+        val until = dndUntil()
+        return prefs.getBoolean("dnd", false) && (until == 0L || clock() < until)
     }
 
-    Config(SharedPreferences prefs, LongSupplier clock) {
-        this.prefs = prefs;
-        this.clock = clock;
-        if (!prefs.contains("id"))
-            prefs.edit().putString("id", UUID.randomUUID().toString()).apply();
-    }
+    fun followAndroidDnd(): Boolean = prefs.getBoolean("followAndroidDnd", false)
 
-    String id() {
-        return prefs.getString("id", "");
-    }
-
-    String name() {
-        return prefs.getString("name", defaultName);
-    }
-
-    boolean tls() {
-        return prefs.getBoolean("tls", false);
-    }
-
-    boolean dnd() {
-        long until = dndUntil();
-        return prefs.getBoolean("dnd", false) && (until == 0 || clock.getAsLong() < until);
-    }
-
-    boolean followAndroidDnd() {
-        return prefs.getBoolean("followAndroidDnd", false);
-    }
-
-    void setFollowAndroidDnd(boolean on) {
-        prefs.edit().putBoolean("followAndroidDnd", on).apply();
+    fun setFollowAndroidDnd(on: Boolean) {
+        prefs.edit { putBoolean("followAndroidDnd", on) }
     }
 
     /** Android's own Do not disturb is on and this app follows it. */
-    boolean androidDnd() {
-        return followAndroidDnd() && androidDnd.getAsBoolean();
+    fun androidDnd(): Boolean = followAndroidDnd() && androidDnd.invoke()
+
+    fun dndUntil(): Long = prefs.getLong("dndUntil", 0)
+
+    fun setDnd(on: Boolean) {
+        prefs.edit {
+            putBoolean("dnd", on)
+            remove("dndUntil")
+        }
     }
 
-    long dndUntil() {
-        return prefs.getLong("dndUntil", 0);
+    fun snoozeUntil(until: Long) {
+        require(until > clock()) { "End time must be in the future" }
+        prefs.edit {
+            putBoolean("dnd", true)
+            putLong("dndUntil", until)
+        }
     }
 
-    void setDnd(boolean on) {
-        prefs.edit().putBoolean("dnd", on).remove("dndUntil").apply();
-    }
-
-    void snoozeUntil(long until) {
-        if (until <= clock.getAsLong())
-            throw new IllegalArgumentException("End time must be in the future");
-        prefs.edit().putBoolean("dnd", true).putLong("dndUntil", until).apply();
-    }
-
-    boolean acceptAnnouncements() {
-        return prefs.getBoolean("acceptAnnouncements", true);
-    }
+    fun acceptAnnouncements(): Boolean = prefs.getBoolean("acceptAnnouncements", true)
 
     /** Whether calls here carry video at all; the camera still only goes on with a tap. */
-    boolean video() {
-        return prefs.getBoolean("video", true);
+    fun video(): Boolean = prefs.getBoolean("video", true)
+
+    fun setVideo(on: Boolean) {
+        prefs.edit { putBoolean("video", on) }
     }
 
-    void setVideo(boolean on) {
-        prefs.edit().putBoolean("video", on).apply();
-    }
+    /** low, medium or high, see CameraSender.quality. */
+    fun videoQuality(): String = prefs.getString("videoQuality", "medium") ?: "medium"
 
-    /** low, medium or high, see {@link CameraSender#quality}. */
-    String videoQuality() {
-        return prefs.getString("videoQuality", "medium");
-    }
-
-    void setVideoQuality(String quality) {
-        prefs.edit().putString("videoQuality", quality).apply();
+    fun setVideoQuality(quality: String) {
+        prefs.edit { putString("videoQuality", quality) }
     }
 
     /** Whether calls start on the loudspeaker instead of the earpiece. */
-    boolean speakerDefault() {
-        return prefs.getBoolean("speakerDefault", false);
-    }
+    fun speakerDefault(): Boolean = prefs.getBoolean("speakerDefault", false)
 
-    void setSpeakerDefault(boolean on) {
-        prefs.edit().putBoolean("speakerDefault", on).apply();
+    fun setSpeakerDefault(on: Boolean) {
+        prefs.edit { putBoolean("speakerDefault", on) }
     }
 
     /** Whether calls start hands-free, the microphone open; push to talk otherwise. */
-    boolean handsFreeDefault() {
-        return prefs.getBoolean("handsFreeDefault", false);
+    fun handsFreeDefault(): Boolean = prefs.getBoolean("handsFreeDefault", false)
+
+    fun setHandsFreeDefault(on: Boolean) {
+        prefs.edit { putBoolean("handsFreeDefault", on) }
     }
 
-    void setHandsFreeDefault(boolean on) {
-        prefs.edit().putBoolean("handsFreeDefault", on).apply();
-    }
+    fun autoStart(): Boolean = prefs.getBoolean("autoStart", false)
 
-    boolean autoStart() {
-        return prefs.getBoolean("autoStart", false);
-    }
+    fun enabledBefore(): Boolean = prefs.getBoolean("enabledBefore", false)
 
-    boolean enabledBefore() {
-        return prefs.getBoolean("enabledBefore", false);
-    }
-
-    boolean quiet() {
-        return QuietHours.active(
-                prefs.getBoolean("quietEnabled", false),
-                prefs.getInt("quietDays", 127),
-                prefs.getInt("quietStart", 1320),
-                prefs.getInt("quietEnd", 420),
-                LocalDateTime.now());
-    }
+    fun quiet(): Boolean =
+        QuietHours.active(
+            prefs.getBoolean("quietEnabled", false),
+            prefs.getInt("quietDays", 127),
+            prefs.getInt("quietStart", 1320),
+            prefs.getInt("quietEnd", 420),
+            LocalDateTime.now(),
+        )
 
     /**
-     * When dnd() or quiet() can next change by the clock, in milliseconds since the epoch: the
-     * end of a snooze or a boundary of the quiet hours; 0 for never.
+     * When dnd() or quiet() can next change by the clock, in milliseconds since the epoch: the end
+     * of a snooze or a boundary of the quiet hours; 0 for never.
      */
-    long nextAvailabilityChange() {
-        long now = clock.getAsLong(), next = 0;
-        long until = dndUntil();
-        if (prefs.getBoolean("dnd", false) && until > now) next = until;
+    fun nextAvailabilityChange(): Long {
+        val now = clock()
+        var next = 0L
+        val until = dndUntil()
+        if (prefs.getBoolean("dnd", false) && until > now) next = until
         if (quietEnabled()) {
-            long quiet =
-                    QuietHours.nextChange(
-                                    quietStart(),
-                                    prefs.getInt("quietEnd", 420),
-                                    java.time.LocalDateTime.ofInstant(
-                                            java.time.Instant.ofEpochMilli(now),
-                                            java.time.ZoneId.systemDefault()))
-                            .atZone(java.time.ZoneId.systemDefault())
-                            .toInstant()
-                            .toEpochMilli();
-            if (next == 0 || quiet < next) next = quiet;
+            val zone = ZoneId.systemDefault()
+            val quiet =
+                QuietHours.nextChange(
+                        quietStart(),
+                        prefs.getInt("quietEnd", 420),
+                        LocalDateTime.ofInstant(Instant.ofEpochMilli(now), zone),
+                    )
+                    .atZone(zone)
+                    .toInstant()
+                    .toEpochMilli()
+            if (next == 0L || quiet < next) next = quiet
         }
-        return next;
+        return next
     }
 
     /** Whether a call from this kiosk is refused, and what that kiosk is told in the identity. */
-    boolean blocks(String id) {
-        return dnd() || androidDnd() || (quiet() && !exceptions().contains(id));
-    }
+    fun blocks(id: String?): Boolean = dnd() || androidDnd() || (quiet() && id !in exceptions())
 
     /**
      * Do not disturb for an asker the phone does not know: in quiet hours only when they let no
      * kiosk through.
      */
-    boolean advertisedDnd() {
-        return dnd() || androidDnd() || (quiet() && exceptions().isEmpty());
-    }
+    fun advertisedDnd(): Boolean = dnd() || androidDnd() || (quiet() && exceptions().isEmpty())
 
-    Set<String> exceptions() {
-        return prefs.getStringSet("quietExceptions", Collections.emptySet());
-    }
+    fun exceptions(): Set<String> = prefs.getStringSet("quietExceptions", emptySet()) ?: emptySet()
 
-    String alias(String id) {
-        return prefs.getString("alias:" + id, "");
-    }
+    fun alias(id: String?): String = prefs.getString("alias:$id", "") ?: ""
 
-    String icon(String id) {
-        return RoomIcons.name(prefs.getString("icon:" + id, null));
-    }
+    fun icon(id: String?): String = RoomIcons.name(prefs.getString("icon:$id", null))
 
     /** Null for the app's ringtone, empty for silence, otherwise a ringtone's URI. */
-    String ringtone(String id) {
-        return prefs.getString("ringtone:" + id, null);
-    }
+    fun ringtone(id: String?): String? = prefs.getString("ringtone:$id", null)
 
-    void setRingtone(String id, String uri) {
-        if (uri == null) prefs.edit().remove("ringtone:" + id).apply();
-        else prefs.edit().putString("ringtone:" + id, uri).apply();
+    fun setRingtone(id: String?, uri: String?) {
+        prefs.edit { if (uri == null) remove("ringtone:$id") else putString("ringtone:$id", uri) }
     }
 
     /** Null for the phone's ringtone, empty for silence, otherwise a ringtone's URI. */
-    String appRingtone() {
-        return prefs.getString("ringtone", null);
+    fun appRingtone(): String? = prefs.getString("ringtone", null)
+
+    fun setAppRingtone(uri: String?) {
+        prefs.edit { if (uri == null) remove("ringtone") else putString("ringtone", uri) }
     }
 
-    void setAppRingtone(String uri) {
-        if (uri == null) prefs.edit().remove("ringtone").apply();
-        else prefs.edit().putString("ringtone", uri).apply();
-    }
+    fun favorite(id: String?): Boolean = prefs.getBoolean("favorite:$id", false)
 
-    boolean favorite(String id) {
-        return prefs.getBoolean("favorite:" + id, false);
-    }
-
-    String display(Peer p) {
-        String alias = alias(p.id);
-        if (!alias.isEmpty()) return alias;
-        return p.name.isEmpty() ? unknownKiosk : p.name;
+    fun display(p: Peer): String {
+        val alias = alias(p.id)
+        if (alias.isNotEmpty()) return alias
+        return p.name.ifEmpty { unknownKiosk }
     }
 
     /** Saves a kiosk found on the network; true when what a widget shows of it changed. */
-    boolean remember(Peer p) {
-        if (p == null || p.id == null || p.id.isEmpty()) return false;
-        try {
-            JSONArray old = new JSONArray(prefs.getString("knownPeers", "[]")),
-                    next = new JSONArray();
-            JSONObject before = null;
-            for (int i = 0; i < old.length(); i++) {
-                JSONObject j = old.optJSONObject(i);
-                if (j != null && p.id.equals(j.optString("id"))) before = j;
+    fun remember(p: Peer?): Boolean {
+        if (p == null || p.id.isEmpty()) return false
+        return try {
+            val old = JSONArray(prefs.getString("knownPeers", "[]"))
+            val next = JSONArray()
+            var before: JSONObject? = null
+            for (i in 0 until old.length()) {
+                val j = old.optJSONObject(i)
+                if (j != null && p.id == j.optString("id")) before = j
             }
             next.put(
-                    Wire.obj(
-                            "id",
-                            p.id,
-                            "name",
-                            p.name,
-                            "host",
-                            p.host,
-                            "port",
-                            p.adminPort,
-                            "tls",
-                            p.adminTls,
-                            "video",
-                            p.video));
-            for (int i = 0; i < old.length() && next.length() < 64; i++) {
-                JSONObject j = old.optJSONObject(i);
-                if (j != null && !p.id.equals(j.optString("id"))) next.put(j);
+                Wire.obj(
+                    "id", p.id,
+                    "name", p.name,
+                    "host", p.host,
+                    "port", p.adminPort,
+                    "tls", p.adminTls,
+                    "video", p.video,
+                )
+            )
+            for (i in 0 until old.length()) {
+                if (next.length() >= 64) break
+                val j = old.optJSONObject(i)
+                if (j != null && p.id != j.optString("id")) next.put(j)
             }
-            prefs.edit().putString("knownPeers", next.toString()).apply();
-            return before == null
-                    || !p.name.equals(before.optString("name"))
-                    || p.video != before.optBoolean("video");
-        } catch (Exception ignored) {
-            return false;
+            prefs.edit { putString("knownPeers", next.toString()) }
+            before == null ||
+                p.name != before.optString("name") ||
+                p.video != before.optBoolean("video")
+        } catch (ignored: Exception) {
+            false
         }
     }
 
-    JSONArray known() {
+    fun known(): JSONArray =
         try {
-            return new JSONArray(prefs.getString("knownPeers", "[]"));
-        } catch (Exception ignored) {
-            return new JSONArray();
+            JSONArray(prefs.getString("knownPeers", "[]"))
+        } catch (ignored: Exception) {
+            JSONArray()
         }
+
+    fun peerName(id: String?): String {
+        val alias = alias(id)
+        if (alias.isNotEmpty()) return alias
+        val peers = known()
+        for (i in 0 until peers.length()) {
+            val p = peers.optJSONObject(i)
+            if (p != null && id == p.optString("id")) return p.optString("name", unknownKiosk)
+        }
+        return unknownKiosk
     }
 
-    String peerName(String id) {
-        String alias = alias(id);
-        if (!alias.isEmpty()) return alias;
-        JSONArray peers = known();
-        for (int i = 0; i < peers.length(); i++) {
-            JSONObject p = peers.optJSONObject(i);
-            if (p != null && id.equals(p.optString("id"))) return p.optString("name", unknownKiosk);
-        }
-        return unknownKiosk;
-    }
-
-    String key() {
-        return decrypt("secret");
-    }
+    fun key(): String = decrypt("secret")
 
     /** Whether calls go through the gateway's relay when away from home. */
-    boolean relayEnabled() {
-        return prefs.getBoolean("relayOn", false);
-    }
+    fun relayEnabled(): Boolean = prefs.getBoolean("relayOn", false)
 
     /** The relay is switched on and has what it needs to connect. */
-    boolean relayOn() {
-        return relayEnabled() && !relayUrl().isEmpty() && !relayToken().isEmpty();
-    }
+    fun relayOn(): Boolean = relayEnabled() && relayUrl().isNotEmpty() && relayToken().isNotEmpty()
 
     /** Home Assistant's external address, e.g. https://ha.example.org. */
-    String relayUrl() {
-        return prefs.getString("relayUrl", "");
-    }
+    fun relayUrl(): String = prefs.getString("relayUrl", "") ?: ""
 
     /** The long-lived access token for Home Assistant, stored encrypted like the key. */
-    String relayToken() {
-        return decrypt("relayToken");
-    }
+    fun relayToken(): String = decrypt("relayToken")
 
     /** The gateway app's slug in Home Assistant: announced by the gateway, or typed in. */
-    String relaySlug() {
-        return prefs.getString("relaySlug", "");
+    fun relaySlug(): String = prefs.getString("relaySlug", "") ?: ""
+
+    fun setRelaySlug(slug: String) {
+        prefs.edit { putString("relaySlug", slug) }
     }
 
-    void setRelaySlug(String slug) {
-        prefs.edit().putString("relaySlug", slug).apply();
-    }
-
-    void saveRelay(boolean on, String url, String token, String slug) throws Exception {
-        prefs.edit()
-                .putBoolean("relayOn", on)
-                .putString("relaySlug", slug)
-                .putString("relayUrl", url)
-                .putString("relayToken", token.isEmpty() ? "" : encrypt(token))
-                .apply();
-    }
-
-    private String decrypt(String pref) {
-        try {
-            String v = prefs.getString(pref, "");
-            if (v.isEmpty()) return "";
-            String[] a = v.split(":");
-            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-            cipher.init(
-                    Cipher.DECRYPT_MODE,
-                    storageKey(),
-                    new GCMParameterSpec(128, Base64.decode(a[0], Base64.NO_WRAP)));
-            return new String(
-                    cipher.doFinal(Base64.decode(a[1], Base64.NO_WRAP)),
-                    StandardCharsets.UTF_8);
-        } catch (Exception e) {
-            return "";
+    fun saveRelay(on: Boolean, url: String, token: String, slug: String) {
+        val stored = if (token.isEmpty()) "" else encrypt(token)
+        prefs.edit {
+            putBoolean("relayOn", on)
+            putString("relaySlug", slug)
+            putString("relayUrl", url)
+            putString("relayToken", stored)
         }
     }
 
-    void save(String name, String key, boolean tls) throws Exception {
-        prefs.edit()
-                .putString("name", name)
-                .putString("secret", encrypt(key))
-                .putBoolean("tls", tls)
-                .apply();
+    private fun decrypt(pref: String): String =
+        try {
+            val v = prefs.getString(pref, "") ?: ""
+            if (v.isEmpty()) ""
+            else {
+                val a = v.split(":")
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(
+                    Cipher.DECRYPT_MODE,
+                    storageKey(),
+                    GCMParameterSpec(128, Base64.decode(a[0], Base64.NO_WRAP)),
+                )
+                String(cipher.doFinal(Base64.decode(a[1], Base64.NO_WRAP)), Charsets.UTF_8)
+            }
+        } catch (e: Exception) {
+            ""
+        }
+
+    fun save(name: String, key: String, tls: Boolean) {
+        val secret = encrypt(key)
+        prefs.edit {
+            putString("name", name)
+            putString("secret", secret)
+            putBoolean("tls", tls)
+        }
     }
 
-    private String encrypt(String plain) throws Exception {
-        Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
-        c.init(Cipher.ENCRYPT_MODE, storageKey());
-        return Base64.encodeToString(c.getIV(), Base64.NO_WRAP)
-                + ":"
-                + Base64.encodeToString(
-                        c.doFinal(plain.getBytes(StandardCharsets.UTF_8)), Base64.NO_WRAP);
+    private fun encrypt(plain: String): String {
+        val c = Cipher.getInstance("AES/GCM/NoPadding")
+        c.init(Cipher.ENCRYPT_MODE, storageKey())
+        return Base64.encodeToString(c.iv, Base64.NO_WRAP) +
+            ":" +
+            Base64.encodeToString(c.doFinal(plain.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP)
     }
 
     // ---- UI-related settings (typed accessors instead of raw pref keys in the UI) ----
-    String themeMode() {
-        return prefs.getString("theme", "system");
+    fun themeMode(): String = prefs.getString("theme", "system") ?: "system"
+
+    fun setThemeMode(mode: String) {
+        prefs.edit { putString("theme", mode) }
     }
 
-    void setThemeMode(String mode) {
-        prefs.edit().putString("theme", mode).apply();
+    fun setFavorite(id: String?, favorite: Boolean) {
+        prefs.edit { putBoolean("favorite:$id", favorite) }
     }
 
-    void setFavorite(String id, boolean favorite) {
-        prefs.edit().putBoolean("favorite:" + id, favorite).apply();
-    }
-
-    void setAliasAndIcon(String id, String alias, String icon) {
-        prefs.edit().putString("alias:" + id, alias).putString("icon:" + id, icon).apply();
-    }
-
-    void setAcceptAnnouncements(boolean on) {
-        prefs.edit().putBoolean("acceptAnnouncements", on).apply();
-    }
-
-    void setAutoStart(boolean on) {
-        prefs.edit().putBoolean("autoStart", on).apply();
-    }
-
-    boolean quietEnabled() {
-        return prefs.getBoolean("quietEnabled", false);
-    }
-
-    int quietDays() {
-        return prefs.getInt("quietDays", 127);
-    }
-
-    int quietStart() {
-        return prefs.getInt("quietStart", 1320);
-    }
-
-    int quietEnd() {
-        return prefs.getInt("quietEnd", 420);
-    }
-
-    void saveQuietHours(
-            boolean enabled, int days, int start, int end, Set<String> exceptions) {
-        prefs.edit()
-                .putBoolean("quietEnabled", enabled)
-                .putInt("quietDays", days)
-                .putInt("quietStart", start)
-                .putInt("quietEnd", end)
-                .putStringSet("quietExceptions", new HashSet<>(exceptions))
-                .apply();
-    }
-
-    void setWidgetTarget(int widgetId, String peerId) {
-        prefs.edit().putString("widget:" + widgetId, peerId).apply();
-    }
-
-    String widgetTarget(int widgetId) {
-        return prefs.getString("widget:" + widgetId, "");
-    }
-
-    /** {@link AnnounceWidget#ALL} or a room group's id. */
-    void setAnnounceTarget(int widgetId, String target) {
-        prefs.edit().putString("announceWidget:" + widgetId, target).apply();
-    }
-
-    String announceTarget(int widgetId) {
-        return prefs.getString("announceWidget:" + widgetId, "");
-    }
-
-    private SecretKey storageKey() throws Exception {
-        KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
-        ks.load(null);
-        if (!ks.containsAlias("intercom-secret")) {
-            KeyGenerator gen =
-                    KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
-            gen.init(
-                    new KeyGenParameterSpec.Builder(
-                                    "intercom-secret",
-                                    KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
-                            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                            .build());
-            gen.generateKey();
+    fun setAliasAndIcon(id: String?, alias: String, icon: String) {
+        prefs.edit {
+            putString("alias:$id", alias)
+            putString("icon:$id", icon)
         }
-        return (SecretKey) ks.getKey("intercom-secret", null);
+    }
+
+    fun setAcceptAnnouncements(on: Boolean) {
+        prefs.edit { putBoolean("acceptAnnouncements", on) }
+    }
+
+    fun setAutoStart(on: Boolean) {
+        prefs.edit { putBoolean("autoStart", on) }
+    }
+
+    fun quietEnabled(): Boolean = prefs.getBoolean("quietEnabled", false)
+
+    fun quietDays(): Int = prefs.getInt("quietDays", 127)
+
+    fun quietStart(): Int = prefs.getInt("quietStart", 1320)
+
+    fun quietEnd(): Int = prefs.getInt("quietEnd", 420)
+
+    fun saveQuietHours(enabled: Boolean, days: Int, start: Int, end: Int, exceptions: Set<String>) {
+        prefs.edit {
+            putBoolean("quietEnabled", enabled)
+            putInt("quietDays", days)
+            putInt("quietStart", start)
+            putInt("quietEnd", end)
+            putStringSet("quietExceptions", HashSet(exceptions))
+        }
+    }
+
+    fun setWidgetTarget(widgetId: Int, peerId: String) {
+        prefs.edit { putString("widget:$widgetId", peerId) }
+    }
+
+    fun widgetTarget(widgetId: Int): String = prefs.getString("widget:$widgetId", "") ?: ""
+
+    /** [AnnounceWidget.ALL] or a room group's id. */
+    fun setAnnounceTarget(widgetId: Int, target: String) {
+        prefs.edit { putString("announceWidget:$widgetId", target) }
+    }
+
+    fun announceTarget(widgetId: Int): String = prefs.getString("announceWidget:$widgetId", "") ?: ""
+
+    private fun storageKey(): SecretKey {
+        val ks = KeyStore.getInstance("AndroidKeyStore")
+        ks.load(null)
+        if (!ks.containsAlias("intercom-secret")) {
+            val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+            gen.init(
+                KeyGenParameterSpec.Builder(
+                        "intercom-secret",
+                        KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+                    )
+                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                    .build()
+            )
+            gen.generateKey()
+        }
+        return ks.getKey("intercom-secret", null) as SecretKey
+    }
+
+    private companion object {
+        @Volatile var installChecked = false
+
+        /**
+         * Android backup restores the settings onto a new phone or a reinstall, but this phone's
+         * own identity must not come along: its ID would clash with the old phone's, the shared key
+         * was encrypted with a key that never leaves the old phone's keystore, and widget IDs are
+         * per launcher. A marker outside the backup tells a restore from this installation's own
+         * data.
+         */
+        @Synchronized
+        fun checkInstall(c: Context, prefs: SharedPreferences) {
+            if (installChecked) return
+            val marker = File(c.noBackupFilesDir, "installed")
+            if (!marker.exists()) {
+                prefs.edit(commit = true) {
+                    if (prefs.getBoolean("installed", false)) {
+                        putString("id", UUID.randomUUID().toString())
+                        remove("secret")
+                        remove("relayToken")
+                        remove("shortcuts")
+                        for (key in prefs.all.keys)
+                            if (key.startsWith("widget:") || key.startsWith("announceWidget:"))
+                                remove(key)
+                    }
+                    putBoolean("installed", true)
+                }
+                try {
+                    marker.createNewFile()
+                } catch (ignored: IOException) {
+                    // Checked again next time.
+                    return
+                }
+            }
+            installChecked = true
+        }
     }
 }

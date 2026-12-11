@@ -1,336 +1,281 @@
-package me.meiser79.intercomsatellite;
+package me.meiser79.intercomsatellite
 
-import android.app.Activity;
-import android.content.Intent;
-import android.view.LayoutInflater;
-import android.view.View;
-import android.widget.EditText;
-
-import androidx.activity.result.ActivityResultLauncher;
-import androidx.activity.result.contract.ActivityResultContracts;
-import androidx.appcompat.app.AlertDialog;
-import androidx.appcompat.app.AppCompatActivity;
-
-import com.google.android.material.button.MaterialButton;
-import com.google.android.material.chip.Chip;
-import com.google.android.material.chip.ChipGroup;
-import com.google.android.material.dialog.MaterialAlertDialogBuilder;
-import com.google.android.material.textfield.TextInputLayout;
-
-import java.time.ZonedDateTime;
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
-import java.util.List;
-import java.util.Set;
-import java.util.function.Consumer;
+import android.app.Activity
+import android.content.Intent
+import android.view.LayoutInflater
+import android.view.View
+import android.widget.EditText
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatActivity
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.chip.Chip
+import com.google.android.material.chip.ChipGroup
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.android.material.textfield.TextInputLayout
+import java.time.ZonedDateTime
 
 /**
  * Dialogs of the home screen: adding, editing and explaining kiosks, snooze and announcement
  * targets.
  */
-final class KioskDialogs {
+internal class KioskDialogs(
+    private val activity: AppCompatActivity,
+    private val config: Config,
+    private val host: Host,
+) {
     interface Host {
-        Engine engine();
+        fun engine(): Engine?
 
-        void startAnnouncement(Set<String> members, String title);
+        fun startAnnouncement(members: Set<String>?, title: String)
 
         /** Something visible changed (alias, favorite, DND ...); re-render on the next tick. */
-        void invalidate();
+        fun invalidate()
     }
-
-
-    private final AppCompatActivity activity;
-    private final Config config;
-    private final Host host;
 
     /** Receives the ringtone picked for the kiosk being edited. */
-    private Consumer<Intent> ringtonePicked;
+    private var ringtonePicked: ((Intent) -> Unit)? = null
 
-    private final ActivityResultLauncher<Intent> ringtonePicker;
-
-    KioskDialogs(AppCompatActivity activity, Config config, Host host) {
-        this.activity = activity;
-        this.config = config;
-        this.host = host;
-        ringtonePicker =
-                activity.registerForActivityResult(
-                        new ActivityResultContracts.StartActivityForResult(),
-                        result -> {
-                            if (result.getResultCode() == Activity.RESULT_OK
-                                    && result.getData() != null
-                                    && ringtonePicked != null)
-                                ringtonePicked.accept(result.getData());
-                        });
-    }
-
-    void addPeer() {
-        View content = LayoutInflater.from(activity).inflate(R.layout.dialog_text_input, null);
-        TextInputLayout layout = content.findViewById(R.id.input_layout);
-        EditText input = content.findViewById(R.id.input_field);
-        layout.setHint(activity.getString(R.string.field_address));
-        new MaterialAlertDialogBuilder(activity)
-                .setTitle(R.string.add_kiosk)
-                .setMessage(R.string.add_kiosk_message)
-                .setView(content)
-                .setNegativeButton(R.string.cancel, null)
-                .setPositiveButton(
-                        R.string.add,
-                        (d, w) -> {
-                            Engine e = host.engine();
-                            if (e == null) return;
-                            try {
-                                e.add(input.getText().toString().trim());
-                            } catch (Exception ex) {
-                                Ui.toast(activity, String.valueOf(ex.getMessage()));
-                            }
-                        })
-                .show();
-    }
-
-    void roomOptions(Engine e, Peer p) {
-        String[] options = {
-            activity.getString(
-                    config.favorite(p.id) ? R.string.favorite_remove : R.string.favorite_add),
-            activity.getString(R.string.edit_kiosk),
-            activity.getString(R.string.remove_kiosk)
-        };
-        new MaterialAlertDialogBuilder(activity)
-                .setTitle(config.display(p))
-                .setItems(
-                        options,
-                        (d, which) -> {
-                            if (which == 0) {
-                                config.setFavorite(p.id, !config.favorite(p.id));
-                                Shortcuts.update(activity);
-                                host.invalidate();
-                            } else if (which == 1) {
-                                editRoom(p);
-                            } else if (p.manual) {
-                                new MaterialAlertDialogBuilder(activity)
-                                        .setMessage(R.string.remove_kiosk_confirm)
-                                        .setNegativeButton(R.string.cancel, null)
-                                        .setPositiveButton(
-                                                R.string.remove, (dialog, w) -> e.remove(p))
-                                        .show();
-                            } else {
-                                Ui.toast(activity, R.string.toast_auto_peers);
-                            }
-                        })
-                .show();
-    }
-
-    private void editRoom(Peer p) {
-        View content = LayoutInflater.from(activity).inflate(R.layout.dialog_edit_room, null);
-        EditText name = content.findViewById(R.id.input_field);
-        name.setText(config.alias(p.id));
-        ChipGroup group = content.findViewById(R.id.glyph_group);
-        String current = config.icon(p.id);
-        for (String glyph : RoomIcons.NAMES) {
-            Chip chip =
-                    (Chip)
-                            LayoutInflater.from(activity)
-                                    .inflate(R.layout.chip_icon_choice, group, false);
-            chip.setId(View.generateViewId());
-            chip.setChipIconResource(RoomIcons.drawable(glyph));
-            chip.setContentDescription(activity.getString(RoomIcons.label(glyph)));
-            chip.setTooltipText(chip.getContentDescription());
-            chip.setTag(glyph);
-            group.addView(chip);
-            if (glyph.equals(current)) group.check(chip.getId());
+    private val ringtonePicker =
+        activity.registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+            val data = it.data
+            if (it.resultCode == Activity.RESULT_OK && data != null) ringtonePicked?.invoke(data)
         }
-        String[] ringtone = {config.ringtone(p.id)};
-        MaterialButton ringtoneButton = content.findViewById(R.id.ringtone_button);
-        ringtoneButton.setText(ringtoneTitle(ringtone[0]));
-        ringtonePicked =
-                data -> {
-                    ringtone[0] = Ringtones.picked(data, Ringtones.appFallback(config));
-                    ringtoneButton.setText(ringtoneTitle(ringtone[0]));
-                };
-        ringtoneButton.setOnClickListener(
-                v ->
-                        ringtonePicker.launch(
-                                Ringtones.picker(
-                                        activity, ringtone[0], Ringtones.appFallback(config))));
-        new MaterialAlertDialogBuilder(activity)
-                .setTitle(R.string.edit_kiosk)
-                .setView(content)
-                .setNegativeButton(R.string.cancel, null)
-                .setPositiveButton(
-                        R.string.save,
-                        (d, w) -> {
-                            String alias = name.getText().toString().trim();
-                            if (alias.length() > 40) {
-                                Ui.toast(activity, R.string.toast_name_too_long);
-                                return;
-                            }
-                            Chip checked = group.findViewById(group.getCheckedChipId());
-                            String glyph = checked == null ? current : (String) checked.getTag();
-                            config.setAliasAndIcon(p.id, alias, glyph);
-                            config.setRingtone(p.id, ringtone[0]);
-                            KioskWidget.refreshAll(activity);
-                            host.invalidate();
-                        })
-                .show();
+
+    fun addPeer() {
+        val content = LayoutInflater.from(activity).inflate(R.layout.dialog_text_input, null)
+        val layout = content.findViewById<TextInputLayout>(R.id.input_layout)
+        val input = content.findViewById<EditText>(R.id.input_field)
+        layout.hint = activity.getString(R.string.field_address)
+        MaterialAlertDialogBuilder(activity)
+            .setTitle(R.string.add_kiosk)
+            .setMessage(R.string.add_kiosk_message)
+            .setView(content)
+            .setNegativeButton(R.string.cancel, null)
+            .setPositiveButton(R.string.add) { _, _ ->
+                val e = host.engine() ?: return@setPositiveButton
+                try {
+                    e.add(input.text.toString().trim())
+                } catch (ex: Exception) {
+                    Ui.toast(activity, ex.message.toString())
+                }
+            }
+            .show()
     }
 
-    private String ringtoneTitle(String choice) {
-        if (choice != null) return Ringtones.title(activity, choice, R.string.ringtone_app);
+    fun roomOptions(e: Engine, p: Peer) {
+        val options =
+            arrayOf(
+                activity.getString(
+                    if (config.favorite(p.id)) R.string.favorite_remove else R.string.favorite_add
+                ),
+                activity.getString(R.string.edit_kiosk),
+                activity.getString(R.string.remove_kiosk),
+            )
+        MaterialAlertDialogBuilder(activity)
+            .setTitle(config.display(p))
+            .setItems(options) { _, which ->
+                when {
+                    which == 0 -> {
+                        config.setFavorite(p.id, !config.favorite(p.id))
+                        Shortcuts.update(activity)
+                        host.invalidate()
+                    }
+                    which == 1 -> editRoom(p)
+                    p.manual ->
+                        MaterialAlertDialogBuilder(activity)
+                            .setMessage(R.string.remove_kiosk_confirm)
+                            .setNegativeButton(R.string.cancel, null)
+                            .setPositiveButton(R.string.remove) { _, _ -> e.remove(p) }
+                            .show()
+                    else -> Ui.toast(activity, R.string.toast_auto_peers)
+                }
+            }
+            .show()
+    }
+
+    private fun editRoom(p: Peer) {
+        val content = LayoutInflater.from(activity).inflate(R.layout.dialog_edit_room, null)
+        val name = content.findViewById<EditText>(R.id.input_field)
+        name.setText(config.alias(p.id))
+        val group = content.findViewById<ChipGroup>(R.id.glyph_group)
+        val current = config.icon(p.id)
+        for (glyph in RoomIcons.NAMES) {
+            val chip =
+                LayoutInflater.from(activity).inflate(R.layout.chip_icon_choice, group, false)
+                    as Chip
+            chip.id = View.generateViewId()
+            chip.setChipIconResource(RoomIcons.drawable(glyph))
+            chip.contentDescription = activity.getString(RoomIcons.label(glyph))
+            chip.tooltipText = chip.contentDescription
+            chip.tag = glyph
+            group.addView(chip)
+            if (glyph == current) group.check(chip.id)
+        }
+        var ringtone: String? = config.ringtone(p.id)
+        val ringtoneButton = content.findViewById<MaterialButton>(R.id.ringtone_button)
+        ringtoneButton.text = ringtoneTitle(ringtone)
+        ringtonePicked = { data ->
+            ringtone = Ringtones.picked(data, Ringtones.appFallback(config))
+            ringtoneButton.text = ringtoneTitle(ringtone)
+        }
+        ringtoneButton.setOnClickListener {
+            ringtonePicker.launch(Ringtones.picker(activity, ringtone, Ringtones.appFallback(config)))
+        }
+        MaterialAlertDialogBuilder(activity)
+            .setTitle(R.string.edit_kiosk)
+            .setView(content)
+            .setNegativeButton(R.string.cancel, null)
+            .setPositiveButton(R.string.save) { _, _ ->
+                val alias = name.text.toString().trim()
+                if (alias.length > 40) {
+                    Ui.toast(activity, R.string.toast_name_too_long)
+                    return@setPositiveButton
+                }
+                val checked = group.findViewById<Chip>(group.checkedChipId)
+                val glyph = if (checked == null) current else checked.tag as String
+                config.setAliasAndIcon(p.id, alias, glyph)
+                config.setRingtone(p.id, ringtone)
+                KioskWidget.refreshAll(activity)
+                host.invalidate()
+            }
+            .show()
+    }
+
+    private fun ringtoneTitle(choice: String?): String {
+        if (choice != null) return Ringtones.title(activity, choice, R.string.ringtone_app)
         // The kiosk follows the app's ringtone; name it, so a change there shows here too.
         return activity.getString(
-                R.string.ringtone_app_named,
-                Ringtones.title(activity, config.appRingtone(), R.string.ringtone_default));
+            R.string.ringtone_app_named,
+            Ringtones.title(activity, config.appRingtone(), R.string.ringtone_default),
+        )
     }
 
-    void snooze() {
-        String[] labels = activity.getResources().getStringArray(R.array.snooze_options);
-        new MaterialAlertDialogBuilder(activity)
-                .setTitle(R.string.dnd_snooze)
-                .setItems(
-                        labels,
-                        (dialog, choice) -> {
-                            if (choice == 3) {
-                                config.setDnd(true);
-                            } else {
-                                long until =
-                                        choice == 2
-                                                ? ZonedDateTime.now()
-                                                        .plusDays(1)
-                                                        .withHour(7)
-                                                        .withMinute(0)
-                                                        .withSecond(0)
-                                                        .withNano(0)
-                                                        .toInstant()
-                                                        .toEpochMilli()
-                                                : System.currentTimeMillis()
-                                                        + (choice == 0 ? 30 : 120) * 60_000L;
-                                config.snoozeUntil(until);
-                            }
-                            Engine e = host.engine();
-                            if (e != null) e.changed();
-                            host.invalidate();
-                        })
-                .setNegativeButton(R.string.cancel, null)
-                .show();
+    fun snooze() {
+        val labels = activity.resources.getStringArray(R.array.snooze_options)
+        MaterialAlertDialogBuilder(activity)
+            .setTitle(R.string.dnd_snooze)
+            .setItems(labels) { _, choice ->
+                if (choice == 3) {
+                    config.setDnd(true)
+                } else {
+                    val until =
+                        if (choice == 2)
+                            ZonedDateTime.now()
+                                .plusDays(1)
+                                .withHour(7)
+                                .withMinute(0)
+                                .withSecond(0)
+                                .withNano(0)
+                                .toInstant()
+                                .toEpochMilli()
+                        else System.currentTimeMillis() + (if (choice == 0) 30 else 120) * 60_000L
+                    config.snoozeUntil(until)
+                }
+                host.engine()?.changed()
+                host.invalidate()
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
     }
 
-    void chooseAnnouncement() {
-        List<RoomGroups.Group> groups = new RoomGroups(config.prefs).list();
-        ArrayList<String> labels =
-                new ArrayList<>(
-                        Arrays.asList(
-                                activity.getString(R.string.announce_all),
-                                activity.getString(R.string.announce_select)));
-        for (RoomGroups.Group group : groups) {
-            labels.add(
-                    activity.getResources()
-                            .getQuantityString(
-                                    R.plurals.announce_group_label,
-                                    group.members.size(),
-                                    group.name,
-                                    group.members.size()));
-        }
-        new MaterialAlertDialogBuilder(activity)
-                .setTitle(R.string.announce_to)
-                .setItems(
-                        labels.toArray(new String[0]),
-                        (dialog, choice) -> {
-                            if (choice == 0) {
-                                host.startAnnouncement(
-                                        null, activity.getString(R.string.announce_title_all));
-                            } else if (choice == 1) {
-                                selectAnnouncementPeers();
-                            } else {
-                                RoomGroups.Group group = groups.get(choice - 2);
-                                host.startAnnouncement(group.members, group.name);
-                            }
-                        })
-                .setNegativeButton(R.string.cancel, null)
-                .show();
+    fun chooseAnnouncement() {
+        val groups = RoomGroups(config.prefs).list()
+        val labels =
+            listOf(
+                activity.getString(R.string.announce_all),
+                activity.getString(R.string.announce_select),
+            ) +
+                groups.map {
+                    activity.resources.getQuantityString(
+                        R.plurals.announce_group_label,
+                        it.members.size,
+                        it.name,
+                        it.members.size,
+                    )
+                }
+        MaterialAlertDialogBuilder(activity)
+            .setTitle(R.string.announce_to)
+            .setItems(labels.toTypedArray()) { _, choice ->
+                when (choice) {
+                    0 -> host.startAnnouncement(null, activity.getString(R.string.announce_title_all))
+                    1 -> selectAnnouncementPeers()
+                    else -> {
+                        val group = groups[choice - 2]
+                        host.startAnnouncement(group.members, group.name)
+                    }
+                }
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
     }
 
-    private void selectAnnouncementPeers() {
-        Engine e = host.engine();
-        if (e == null) return;
-        LinkedHashMap<String, Peer> unique = new LinkedHashMap<>();
-        for (Peer peer : Peers.sorted(e, config)) {
-            if (peer.ready && !peer.id.isEmpty()) unique.putIfAbsent(peer.id, peer);
-        }
-        ArrayList<Peer> peers = new ArrayList<>(unique.values());
+    private fun selectAnnouncementPeers() {
+        val e = host.engine() ?: return
+        val peers =
+            Peers.sorted(e, config).filter { it.ready && it.id.isNotEmpty() }.distinctBy { it.id }
         if (peers.isEmpty()) {
-            Ui.toast(activity, R.string.toast_no_peer_ready);
-            return;
+            Ui.toast(activity, R.string.toast_no_peer_ready)
+            return
         }
-        String[] labels = new String[peers.size()];
-        for (int i = 0; i < labels.length; i++) labels[i] = config.display(peers.get(i));
-        Set<String> selected = new LinkedHashSet<>();
-        AlertDialog dialog =
-                new MaterialAlertDialogBuilder(activity)
-                        .setTitle(R.string.announce_select)
-                        .setMultiChoiceItems(
-                                labels,
-                                new boolean[labels.length],
-                                (d, i, on) -> {
-                                    if (on) selected.add(peers.get(i).id);
-                                    else selected.remove(peers.get(i).id);
-                                })
-                        .setNegativeButton(R.string.cancel, null)
-                        .setPositiveButton(R.string.start_announcement, null)
-                        .create();
-        // Own click listener so an invalid selection keeps the dialog open.
-        dialog.setOnShowListener(
-                d ->
-                        dialog.getButton(AlertDialog.BUTTON_POSITIVE)
-                                .setOnClickListener(
-                                        v -> {
-                                            if (selected.isEmpty()
-                                                    || selected.size() > RoomGroups.MAX_MEMBERS) {
-                                                Ui.toast(activity, R.string.toast_select_1_32);
-                                                return;
-                                            }
-                                            dialog.dismiss();
-                                            host.startAnnouncement(
-                                                    selected,
-                                                    activity.getString(
-                                                            R.string.announce_title_selected));
-                                        }));
-        dialog.show();
-    }
-
-    void trust(Peer p) {
-        Engine e = host.engine();
-        if (e == null || p == null) return;
-        new MaterialAlertDialogBuilder(activity)
-                .setTitle(R.string.trust_title)
-                .setMessage(
-                        activity.getString(
-                                R.string.trust_message,
-                                p.name,
-                                p.host,
-                                p.candidatePort,
-                                p.candidatePin))
+        val labels = peers.map { config.display(it) }.toTypedArray()
+        val selected = LinkedHashSet<String>()
+        val dialog =
+            MaterialAlertDialogBuilder(activity)
+                .setTitle(R.string.announce_select)
+                .setMultiChoiceItems(labels, BooleanArray(labels.size)) { _, i, on ->
+                    if (on) selected.add(peers[i].id) else selected.remove(peers[i].id)
+                }
                 .setNegativeButton(R.string.cancel, null)
-                .setPositiveButton(R.string.trust_confirm, (d, w) -> e.trust(p))
-                .show();
+                .setPositiveButton(R.string.start_announcement, null)
+                .create()
+        // Own click listener so an invalid selection keeps the dialog open.
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                if (selected.isEmpty() || selected.size > RoomGroups.MAX_MEMBERS) {
+                    Ui.toast(activity, R.string.toast_select_1_32)
+                    return@setOnClickListener
+                }
+                dialog.dismiss()
+                host.startAnnouncement(
+                    selected,
+                    activity.getString(R.string.announce_title_selected),
+                )
+            }
+        }
+        dialog.show()
     }
 
-    void explain(Peer p) {
-        int hintRes;
-        switch (p.status) {
-            case KEY_MISMATCH:
-                hintRes = R.string.explain_key;
-                break;
-            case TLS_MISMATCH:
-                hintRes = R.string.explain_tls;
-                break;
-            default:
-                hintRes = R.string.explain_default;
-        }
-        new MaterialAlertDialogBuilder(activity)
-                .setTitle(config.display(p))
-                .setMessage(activity.getString(p.status.label) + "\n\n" + activity.getString(hintRes))
-                .setPositiveButton(R.string.ok, null)
-                .show();
+    fun trust(p: Peer?) {
+        val e = host.engine()
+        if (e == null || p == null) return
+        MaterialAlertDialogBuilder(activity)
+            .setTitle(R.string.trust_title)
+            .setMessage(
+                activity.getString(
+                    R.string.trust_message,
+                    p.name,
+                    p.host,
+                    p.candidatePort,
+                    p.candidatePin,
+                )
+            )
+            .setNegativeButton(R.string.cancel, null)
+            .setPositiveButton(R.string.trust_confirm) { _, _ -> e.trust(p) }
+            .show()
+    }
+
+    fun explain(p: Peer) {
+        val hint =
+            when (p.status) {
+                Peer.Status.KEY_MISMATCH -> R.string.explain_key
+                Peer.Status.TLS_MISMATCH -> R.string.explain_tls
+                else -> R.string.explain_default
+            }
+        MaterialAlertDialogBuilder(activity)
+            .setTitle(config.display(p))
+            .setMessage(activity.getString(p.status.label) + "\n\n" + activity.getString(hint))
+            .setPositiveButton(R.string.ok, null)
+            .show()
     }
 }

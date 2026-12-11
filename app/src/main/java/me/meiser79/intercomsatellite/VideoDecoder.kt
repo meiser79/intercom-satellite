@@ -1,278 +1,274 @@
-package me.meiser79.intercomsatellite;
+package me.meiser79.intercomsatellite
 
-import android.media.MediaCodec;
-import android.media.MediaCodecInfo;
-import android.media.MediaCodecList;
-import android.media.MediaFormat;
-import android.os.Handler;
-import android.os.HandlerThread;
-import android.os.SystemClock;
-import android.view.Surface;
-
-import java.nio.ByteBuffer;
-import java.util.ArrayDeque;
-import java.util.Arrays;
-import java.util.List;
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaCodecList
+import android.media.MediaFormat
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.SystemClock
+import android.view.Surface
+import java.nio.ByteBuffer
+import java.util.ArrayDeque
 
 /**
  * The other kiosk's picture: one H.264 decoder onto the surface the call screen hands over. Without
  * a surface frames are dropped and the next one asks for a key frame.
  */
-final class VideoDecoder {
+internal class VideoDecoder(private val events: Events) {
     interface Events {
         /** The decoder needs a key frame from the other side. */
-        void requestKey();
+        fun requestKey()
 
         /** A picture of this size reached the screen. */
-        void shown(int width, int height);
+        fun shown(width: Int, height: Int)
 
-        void failed(String message);
+        fun failed(message: String)
     }
 
-    private static final int MAX_PENDING = 12;
-
-    /** Hardware first; the software decoder is the last resort and remembered once it worked. */
-    private static volatile boolean preferSoftware;
-
-    private final Events events;
-    private final HandlerThread thread = new HandlerThread("intercom-video-decode");
-    private final Handler handler;
-    private final Object lock = new Object();
-    private final ArrayDeque<Integer> free = new ArrayDeque<>();
-    private final ArrayDeque<byte[]> pending = new ArrayDeque<>();
-    private Surface surface;
-    private MediaCodec codec;
-    private int generation, width, height;
-    private byte[] sps, pps;
-    private boolean waitingKey = true, firstShown, closed;
-    private long lastKeyAsk;
-
-    VideoDecoder(Events events) {
-        this.events = events;
-        thread.start();
-        handler = new Handler(thread.getLooper());
-    }
+    private val thread = HandlerThread("intercom-video-decode").apply { start() }
+    private val handler = Handler(thread.looper)
+    private val lock = Any()
+    private val free = ArrayDeque<Int>()
+    private val pending = ArrayDeque<ByteArray>()
+    private var surface: Surface? = null
+    private var codec: MediaCodec? = null
+    private var generation = 0
+    private var width = 0
+    private var height = 0
+    private var sps: ByteArray? = null
+    private var pps: ByteArray? = null
+    private var waitingKey = true
+    private var firstShown = false
+    private var closed = false
+    private var lastKeyAsk = 0L
 
     /** The screen's surface, or null when the call screen is not visible. */
-    void surface(Surface next) {
-        synchronized (lock) {
-            if (next == surface) return;
-            stopCodec();
-            surface = next;
-            waitingKey = true;
+    fun surface(next: Surface?) {
+        synchronized(lock) {
+            if (next === surface) return
+            stopCodec()
+            surface = next
+            waitingKey = true
         }
-        if (next != null) askKey(true);
+        if (next != null) askKey(true)
     }
 
     /** One frame from the socket, header included. */
-    void push(byte[] frame) {
-        if (frame.length <= VideoWire.HEADER) return;
-        boolean key = VideoWire.isKey(frame);
-        int frameWidth = VideoWire.width(frame), frameHeight = VideoWire.height(frame);
-        long timeUs = VideoWire.timeMs(frame) * 1000;
-        byte[] bytes = VideoWire.payload(frame);
-        boolean ask = false;
-        synchronized (lock) {
-            if (closed || surface == null) return;
+    fun push(frame: ByteArray) {
+        if (frame.size <= VideoWire.HEADER) return
+        val key = VideoWire.isKey(frame)
+        val frameWidth = VideoWire.width(frame)
+        val frameHeight = VideoWire.height(frame)
+        val timeUs = VideoWire.timeMs(frame) * 1000
+        val bytes = VideoWire.payload(frame)
+        var ask = false
+        synchronized(lock) {
+            if (closed || surface == null) return
             if (key) {
-                List<byte[]> units = VideoWire.nals(bytes);
-                byte[] nextSps = VideoWire.find(units, VideoWire.NAL_SPS);
-                byte[] nextPps = VideoWire.find(units, VideoWire.NAL_PPS);
-                if (nextSps == null || nextPps == null) return;
-                boolean changed =
-                        codec == null
-                                || frameWidth != width
-                                || frameHeight != height
-                                || !Arrays.equals(nextSps, sps)
-                                || !Arrays.equals(nextPps, pps);
-                if (changed && !start(frameWidth, frameHeight, nextSps, nextPps)) return;
-                waitingKey = false;
+                val units = VideoWire.nals(bytes)
+                val nextSps = VideoWire.find(units, VideoWire.NAL_SPS) ?: return
+                val nextPps = VideoWire.find(units, VideoWire.NAL_PPS) ?: return
+                val changed =
+                    codec == null ||
+                        frameWidth != width ||
+                        frameHeight != height ||
+                        !nextSps.contentEquals(sps) ||
+                        !nextPps.contentEquals(pps)
+                if (changed && !start(frameWidth, frameHeight, nextSps, nextPps)) return
+                waitingKey = false
             }
-            if (waitingKey || codec == null) ask = true;
+            if (waitingKey || codec == null) ask = true
             else {
-                Integer index = free.pollFirst();
-                if (index != null) queue(index, bytes, timeUs);
+                val index = free.pollFirst()
+                if (index != null) queue(index, bytes, timeUs)
                 else {
-                    pending.addLast(bytes);
-                    if (pending.size() > MAX_PENDING) {
-                        pending.clear();
-                        waitingKey = true;
-                        ask = true;
+                    pending.addLast(bytes)
+                    if (pending.size > MAX_PENDING) {
+                        pending.clear()
+                        waitingKey = true
+                        ask = true
                     }
                 }
             }
         }
-        if (ask) askKey(false);
+        if (ask) askKey(false)
     }
 
-    private boolean start(int w, int h, byte[] nextSps, byte[] nextPps) {
-        if (preferSoftware) return tryStart(w, h, nextSps, nextPps, true);
-        if (tryStart(w, h, nextSps, nextPps, false)) return true;
+    private fun start(w: Int, h: Int, nextSps: ByteArray, nextPps: ByteArray): Boolean {
+        if (preferSoftware) return tryStart(w, h, nextSps, nextPps, true)
+        if (tryStart(w, h, nextSps, nextPps, false)) return true
         if (!tryStart(w, h, nextSps, nextPps, true)) {
-            events.failed("No decoder for " + w + "x" + h);
-            return false;
+            events.failed("No decoder for ${w}x$h")
+            return false
         }
-        preferSoftware = true;
-        return true;
+        preferSoftware = true
+        return true
     }
 
-    private static String softwareDecoder() {
-        for (MediaCodecInfo info : new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos()) {
-            if (info.isEncoder()) continue;
-            boolean avc = false;
-            for (String type : info.getSupportedTypes())
-                if (type.equalsIgnoreCase(MediaFormat.MIMETYPE_VIDEO_AVC)) avc = true;
-            if (avc && (info.getName().startsWith("c2.android.") || info.getName().startsWith("OMX.google.")))
-                return info.getName();
-        }
-        return null;
-    }
-
-    private boolean tryStart(int w, int h, byte[] nextSps, byte[] nextPps, boolean software) {
-        stopCodec();
-        int mine = ++generation;
-        MediaCodec decoder = null;
+    private fun tryStart(
+        w: Int,
+        h: Int,
+        nextSps: ByteArray,
+        nextPps: ByteArray,
+        software: Boolean,
+    ): Boolean {
+        stopCodec()
+        val mine = ++generation
+        var decoder: MediaCodec? = null
         try {
-            String name = software ? softwareDecoder() : null;
-            if (software && name == null) return false;
-            decoder =
-                    name != null
-                            ? MediaCodec.createByCodecName(name)
-                            : MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
+            val name = if (software) softwareDecoder() else null
+            if (software && name == null) return false
+            val created =
+                if (name != null) MediaCodec.createByCodecName(name)
+                else MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+            decoder = created
             // Asking a decoder without the feature fails configure outright on some chips.
-            boolean lowLatency =
-                    decoder.getCodecInfo()
-                            .getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC)
-                            .isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_LowLatency);
-            MediaFormat format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h);
-            format.setByteBuffer("csd-0", ByteBuffer.wrap(annexB(nextSps)));
-            format.setByteBuffer("csd-1", ByteBuffer.wrap(annexB(nextPps)));
-            format.setInteger(MediaFormat.KEY_PRIORITY, 0);
-            if (lowLatency) format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1);
-            decoder.setCallback(
-                    new MediaCodec.Callback() {
-                        @Override
-                        public void onInputBufferAvailable(MediaCodec c, int index) {
-                            synchronized (lock) {
-                                if (mine != generation) return;
-                                byte[] next = pending.pollFirst();
-                                if (next != null) queue(index, next, 0);
-                                else free.addLast(index);
-                            }
+            val lowLatency =
+                created.codecInfo
+                    .getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC)
+                    .isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_LowLatency)
+            val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h)
+            format.setByteBuffer("csd-0", ByteBuffer.wrap(annexB(nextSps)))
+            format.setByteBuffer("csd-1", ByteBuffer.wrap(annexB(nextPps)))
+            format.setInteger(MediaFormat.KEY_PRIORITY, 0)
+            if (lowLatency) format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+            created.setCallback(
+                object : MediaCodec.Callback() {
+                    override fun onInputBufferAvailable(c: MediaCodec, index: Int) {
+                        synchronized(lock) {
+                            if (mine != generation) return
+                            val next = pending.pollFirst()
+                            if (next != null) queue(index, next, 0) else free.addLast(index)
                         }
+                    }
 
-                        @Override
-                        public void onOutputBufferAvailable(
-                                MediaCodec c, int index, MediaCodec.BufferInfo info) {
-                            boolean report;
-                            synchronized (lock) {
-                                if (mine != generation) return;
-                                try {
-                                    c.releaseOutputBuffer(index, true);
-                                } catch (IllegalStateException e) {
-                                    return;
-                                }
-                                report = !firstShown;
-                                firstShown = true;
+                    override fun onOutputBufferAvailable(
+                        c: MediaCodec,
+                        index: Int,
+                        info: MediaCodec.BufferInfo,
+                    ) {
+                        val report: Boolean
+                        synchronized(lock) {
+                            if (mine != generation) return
+                            try {
+                                c.releaseOutputBuffer(index, true)
+                            } catch (e: IllegalStateException) {
+                                return
                             }
-                            if (report) events.shown(width, height);
+                            report = !firstShown
+                            firstShown = true
                         }
+                        if (report) events.shown(width, height)
+                    }
 
-                        @Override
-                        public void onOutputFormatChanged(MediaCodec c, MediaFormat f) {}
+                    override fun onOutputFormatChanged(c: MediaCodec, f: MediaFormat) {}
 
-                        @Override
-                        public void onError(MediaCodec c, MediaCodec.CodecException e) {
-                            synchronized (lock) {
-                                if (mine != generation) return;
-                                stopCodec();
-                                waitingKey = true;
-                            }
-                            askKey(false);
+                    override fun onError(c: MediaCodec, e: MediaCodec.CodecException) {
+                        synchronized(lock) {
+                            if (mine != generation) return
+                            stopCodec()
+                            waitingKey = true
                         }
-                    },
-                    handler);
-            decoder.configure(format, surface, null, 0);
-            decoder.start();
-            codec = decoder;
-            sps = nextSps;
-            pps = nextPps;
-            width = w;
-            height = h;
-            firstShown = false;
-            return true;
-        } catch (Exception e) {
-            if (decoder != null)
-                try {
-                    decoder.release();
-                } catch (RuntimeException ignored) {
-                }
-            stopCodec();
-            return false;
-        }
-    }
-
-    private static byte[] annexB(byte[] unit) {
-        byte[] out = new byte[unit.length + 4];
-        out[3] = 1;
-        System.arraycopy(unit, 0, out, 4, unit.length);
-        return out;
-    }
-
-    private void queue(int index, byte[] bytes, long timeUs) {
-        MediaCodec decoder = codec;
-        if (decoder == null) return;
-        try {
-            ByteBuffer input = decoder.getInputBuffer(index);
-            if (input == null) return;
-            input.clear();
-            if (bytes.length > input.capacity()) {
-                free.addLast(index);
-                waitingKey = true;
-                return;
+                        askKey(false)
+                    }
+                },
+                handler,
+            )
+            created.configure(format, surface, null, 0)
+            created.start()
+            codec = created
+            sps = nextSps
+            pps = nextPps
+            width = w
+            height = h
+            firstShown = false
+            return true
+        } catch (e: Exception) {
+            try {
+                decoder?.release()
+            } catch (ignored: RuntimeException) {
             }
-            input.put(bytes);
-            decoder.queueInputBuffer(index, 0, bytes.length, timeUs, 0);
-        } catch (IllegalStateException ignored) {
+            stopCodec()
+            return false
         }
     }
 
-    private void stopCodec() {
-        generation++;
-        free.clear();
-        pending.clear();
-        MediaCodec decoder = codec;
-        codec = null;
-        if (decoder == null) return;
+    private fun queue(index: Int, bytes: ByteArray, timeUs: Long) {
+        val decoder = codec ?: return
         try {
-            decoder.stop();
-        } catch (Exception ignored) {
+            val input = decoder.getInputBuffer(index) ?: return
+            input.clear()
+            if (bytes.size > input.capacity()) {
+                free.addLast(index)
+                waitingKey = true
+                return
+            }
+            input.put(bytes)
+            decoder.queueInputBuffer(index, 0, bytes.size, timeUs, 0)
+        } catch (ignored: IllegalStateException) {
+        }
+    }
+
+    private fun stopCodec() {
+        generation++
+        free.clear()
+        pending.clear()
+        val decoder = codec ?: return
+        codec = null
+        try {
+            decoder.stop()
+        } catch (ignored: Exception) {
         }
         try {
-            decoder.release();
-        } catch (Exception ignored) {
+            decoder.release()
+        } catch (ignored: Exception) {
         }
     }
 
     /** Asks the other side for a key frame, at most once a second unless forced. */
-    private void askKey(boolean force) {
-        long now = SystemClock.elapsedRealtime();
-        synchronized (lock) {
-            if (!force && now - lastKeyAsk < 1000) return;
-            lastKeyAsk = now;
+    private fun askKey(force: Boolean) {
+        val now = SystemClock.elapsedRealtime()
+        synchronized(lock) {
+            if (!force && now - lastKeyAsk < 1000) return
+            lastKeyAsk = now
         }
-        events.requestKey();
+        events.requestKey()
     }
 
     /** Releases the codec off the caller's thread: a codec release is a binder call. */
-    void close() {
-        handler.post(
-                () -> {
-                    synchronized (lock) {
-                        closed = true;
-                        stopCodec();
-                    }
-                    thread.quitSafely();
-                });
+    fun close() {
+        handler.post {
+            synchronized(lock) {
+                closed = true
+                stopCodec()
+            }
+            thread.quitSafely()
+        }
+    }
+
+    private companion object {
+        const val MAX_PENDING = 12
+
+        /** Hardware first; the software decoder is the last resort and remembered once it worked. */
+        @Volatile var preferSoftware = false
+
+        fun softwareDecoder(): String? =
+            MediaCodecList(MediaCodecList.REGULAR_CODECS)
+                .codecInfos
+                .firstOrNull { info ->
+                    !info.isEncoder &&
+                        info.supportedTypes.any {
+                            it.equals(MediaFormat.MIMETYPE_VIDEO_AVC, ignoreCase = true)
+                        } &&
+                        (info.name.startsWith("c2.android.") || info.name.startsWith("OMX.google."))
+                }
+                ?.name
+
+        fun annexB(unit: ByteArray): ByteArray =
+            ByteArray(unit.size + 4).also {
+                it[3] = 1
+                unit.copyInto(it, 4)
+            }
     }
 }

@@ -1,104 +1,76 @@
-package me.meiser79.intercomsatellite;
+package me.meiser79.intercomsatellite
 
-import android.content.SharedPreferences;
-
-import org.json.JSONArray;
-import org.json.JSONObject;
-
-import java.util.*;
+import android.content.SharedPreferences
+import androidx.core.content.edit
+import java.util.Locale
+import java.util.UUID
+import org.json.JSONArray
 
 /** Local groups refer to kiosk identities, so IP and room-name changes keep membership. */
-final class RoomGroups {
-    static final int MAX_MEMBERS = 32;
-
+class RoomGroups(private val prefs: SharedPreferences) {
     /** Invalid group input; carries a user-facing message resource. */
-    static final class Invalid extends IllegalArgumentException {
-        final int messageRes;
+    class Invalid(val messageRes: Int) :
+        IllegalArgumentException("Invalid group (string resource $messageRes)")
 
-        Invalid(int messageRes) {
-            super("Invalid group (string resource " + messageRes + ")");
-            this.messageRes = messageRes;
-        }
+    class Group(val id: String, val name: String, members: Collection<String>) {
+        val members: Set<String> = java.util.Collections.unmodifiableSet(LinkedHashSet(members))
     }
 
-    static final class Group {
-        final String id, name;
-        final Set<String> members;
-
-        Group(String id, String name, Collection<String> members) {
-            this.id = id;
-            this.name = name;
-            this.members = Collections.unmodifiableSet(new LinkedHashSet<>(members));
-        }
-    }
-
-    private final SharedPreferences prefs;
-
-    RoomGroups(SharedPreferences prefs) {
-        this.prefs = prefs;
-    }
-
-    List<Group> list() {
-        List<Group> groups = new ArrayList<>();
+    fun list(): MutableList<Group> {
+        val groups = ArrayList<Group>()
         try {
-            JSONArray data = new JSONArray(prefs.getString("roomGroups", "[]"));
-            for (int i = 0; i < data.length(); i++) {
-                JSONObject item = data.optJSONObject(i);
-                if (item == null) continue;
-                String id = item.optString("id"), name = item.optString("name");
-                JSONArray saved = item.optJSONArray("members");
-                Set<String> members = new LinkedHashSet<>();
+            val data = JSONArray(prefs.getString("roomGroups", "[]"))
+            for (i in 0 until data.length()) {
+                val item = data.optJSONObject(i) ?: continue
+                val id = item.optString("id")
+                val name = item.optString("name")
+                val saved = item.optJSONArray("members")
+                val members = LinkedHashSet<String>()
                 if (saved != null)
-                    for (int n = 0; n < saved.length(); n++) {
-                        String member = saved.optString(n);
-                        if (!member.isEmpty()) members.add(member);
+                    for (n in 0 until saved.length()) {
+                        val member = saved.optString(n)
+                        if (member.isNotEmpty()) members.add(member)
                     }
-                if (!id.isEmpty() && !name.isEmpty()) groups.add(new Group(id, name, members));
+                if (id.isNotEmpty() && name.isNotEmpty()) groups.add(Group(id, name, members))
             }
-        } catch (Exception ignored) {
+        } catch (ignored: Exception) {
         }
-        groups.sort(Comparator.comparing(g -> g.name.toLowerCase(Locale.ROOT)));
-        return groups;
+        groups.sortBy { it.name.lowercase(Locale.ROOT) }
+        return groups
     }
 
-    Group save(String id, String name, Collection<String> members) {
-        name = name.trim();
-        if (name.isEmpty() || name.length() > 40)
-            throw new Invalid(R.string.error_group_name);
-        Set<String> unique = new LinkedHashSet<>(members);
-        unique.remove(null);
-        unique.remove("");
-        if (unique.isEmpty() || unique.size() > MAX_MEMBERS)
-            throw new Invalid(R.string.toast_select_1_32);
-        List<Group> groups = list();
-        for (Group group : groups)
-            if (!group.id.equals(id) && group.name.equalsIgnoreCase(name))
-                throw new Invalid(R.string.error_group_exists);
-        String groupId = id == null ? UUID.randomUUID().toString() : id;
-        groups.removeIf(g -> g.id.equals(groupId));
-        Group group = new Group(groupId, name, unique);
-        groups.add(group);
-        write(groups);
-        return group;
+    fun save(id: String?, name: String, members: Collection<String?>): Group {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty() || trimmed.length > 40) throw Invalid(R.string.error_group_name)
+        val unique = members.filterNotNullTo(LinkedHashSet()).apply { remove("") }
+        if (unique.isEmpty() || unique.size > MAX_MEMBERS) throw Invalid(R.string.toast_select_1_32)
+        val groups = list()
+        if (groups.any { it.id != id && it.name.equals(trimmed, ignoreCase = true) })
+            throw Invalid(R.string.error_group_exists)
+        val groupId = id ?: UUID.randomUUID().toString()
+        groups.removeAll { it.id == groupId }
+        val group = Group(groupId, trimmed, unique)
+        groups.add(group)
+        write(groups)
+        return group
     }
 
-    void remove(String id) {
-        List<Group> groups = list();
-        groups.removeIf(g -> g.id.equals(id));
-        write(groups);
+    fun remove(id: String) {
+        val groups = list()
+        groups.removeAll { it.id == id }
+        write(groups)
     }
 
-    private void write(List<Group> groups) {
-        JSONArray data = new JSONArray();
-        for (Group group : groups)
+    private fun write(groups: List<Group>) {
+        val data = JSONArray()
+        for (group in groups)
             data.put(
-                    Wire.obj(
-                            "id",
-                            group.id,
-                            "name",
-                            group.name,
-                            "members",
-                            new JSONArray(group.members)));
-        prefs.edit().putString("roomGroups", data.toString()).apply();
+                Wire.obj("id", group.id, "name", group.name, "members", JSONArray(group.members))
+            )
+        prefs.edit { putString("roomGroups", data.toString()) }
+    }
+
+    companion object {
+        const val MAX_MEMBERS = 32
     }
 }

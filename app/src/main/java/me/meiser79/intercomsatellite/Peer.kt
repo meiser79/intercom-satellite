@@ -1,10 +1,14 @@
-package me.meiser79.intercomsatellite;
+package me.meiser79.intercomsatellite
 
-import org.json.JSONObject;
+import org.json.JSONObject
 
-public final class Peer {
+class Peer(
+    var host: String,
+    var port: Int,
+    var tls: Boolean,
+) {
     /** Reachability of a kiosk as shown in the list. */
-    public enum Status {
+    enum class Status(val label: Int) {
         CHECKING(R.string.peer_checking),
         READY(R.string.peer_ready),
         UNREACHABLE(R.string.peer_unreachable),
@@ -12,59 +16,52 @@ public final class Peer {
         DND(R.string.peer_dnd),
         KEY_MISMATCH(R.string.peer_key_mismatch),
         TLS_MISMATCH(R.string.peer_tls_mismatch),
-        CONFIRM_CERT(R.string.peer_confirm_cert);
-
-        public final int label;
-
-        Status(int label) {
-            this.label = label;
-        }
+        CONFIRM_CERT(R.string.peer_confirm_cert),
     }
 
-    public String id = "", name = "", host, version = "", candidatePin = "";
-    public Status status = Status.CHECKING;
-    public int adminPort = 2324, port = 2324, candidatePort = 2324;
-    public boolean adminTls, tls, ready, manual;
+    var id = ""
+    var name = ""
+    var version = ""
+    var candidatePin = ""
+    var status = Status.CHECKING
+    var adminPort = port
+    var candidatePort = 2324
+    var adminTls = tls
+    var ready = false
+    var manual = false
+
     /** Reached through the gateway's relay rather than directly on the network. */
-    public boolean viaRelay;
+    var viaRelay = false
+
     /** Whether the kiosk takes video calls. */
-    public boolean video;
+    var video = false
+
     /** Whether the kiosk takes a call back after the phone's network changed (resume). */
-    public boolean resume;
-    public long checked;
+    var resume = false
+    var checked = 0L
+
     /** When it last answered, or was found; found devices that stop answering are dropped. */
-    public long seen;
+    var seen = 0L
 
-    public Peer(String host, int port, boolean tls) {
-        this.host = host;
-        this.port = port;
-        this.adminPort = port;
-        this.tls = tls;
-        this.adminTls = tls;
-    }
+    fun base(admin: Boolean): String =
+        (if (if (admin) adminTls else tls) "https://" else "http://") +
+            (if (host.contains(":")) "[$host]" else host) +
+            ":" +
+            (if (admin) adminPort else port)
 
-    public String base(boolean admin) {
-        return ((admin ? adminTls : tls) ? "https://" : "http://")
-                + (host.contains(":") ? "[" + host + "]" : host)
-                + ":"
-                + (admin ? adminPort : port);
-    }
+    fun addressKey(): String = "$host:$adminPort"
 
-    public String addressKey() {
-        return host + ":" + adminPort;
-    }
+    fun json(): JSONObject =
+        Wire.obj(
+            "id", id, "name", name, "address", host, "port", port, "version", version, "tls", tls,
+        )
 
-    public JSONObject json() {
-        return Wire.obj(
-                "id", id, "name", name, "address", host, "port", port, "version", version, "tls",
-                tls);
-    }
-
-    public static Peer from(JSONObject j, String actualHost) {
-        Peer p = new Peer(actualHost, j.optInt("port", 2324), j.optBoolean("tls"));
-        p.id = j.optString("id");
-        p.name = j.optString("name", "");
-        p.version = j.optString("version");
-        return p;
+    companion object {
+        fun from(j: JSONObject, actualHost: String): Peer =
+            Peer(actualHost, j.optInt("port", 2324), j.optBoolean("tls")).apply {
+                id = j.optString("id")
+                name = j.optString("name", "")
+                version = j.optString("version")
+            }
     }
 }

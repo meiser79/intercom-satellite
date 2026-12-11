@@ -1,130 +1,124 @@
-package me.meiser79.intercomsatellite;
+package me.meiser79.intercomsatellite
 
-import static org.junit.Assert.*;
-import static org.mockito.Mockito.*;
-
-import org.json.JSONObject;
-import org.junit.*;
-
-import java.net.ServerSocket;
+import java.net.ServerSocket
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Before
+import org.junit.Test
+import org.mockito.Mockito.mock
+import org.mockito.Mockito.`when`
 
 /** Found devices that moved or went away leave the list; devices added by hand stay. */
-public class PeerCleanupTest {
-    Engine engine;
-    IntercomServer kiosk;
-    int closedPort;
+class PeerCleanupTest {
+    private lateinit var engine: Engine
+    private lateinit var kiosk: IntercomServer
+    private var closedPort = 0
 
     @Before
-    public void setup() throws Exception {
-        Config config = mock(Config.class);
-        when(config.key()).thenReturn("shared");
-        when(config.id()).thenReturn("phone");
-        engine = new Engine(null, new TestMessages(), config, () -> {}, mock(AudioPipe.class));
-        engine.running = true;
+    fun setup() {
+        val config = mock(Config::class.java)
+        `when`(config.key()).thenReturn("shared")
+        `when`(config.id()).thenReturn("phone")
+        engine = Engine(null, TestMessages(), config, {}, mock(AudioPipe::class.java))
+        engine.running = true
         kiosk =
-                new IntercomServer(
-                        0,
-                        new IntercomServer.Listener() {
-                            public JSONObject identity(String host, int port) {
-                                return Wire.obj(
-                                        "id", "kiosk", "name", "Kitchen", "enabled", true,
-                                        "key", Wire.fingerprint("shared"));
-                            }
+            IntercomServer(
+                0,
+                object : IntercomServer.Listener {
+                    override fun identity(host: String?, port: Int): JSONObject =
+                        Wire.obj("id", "kiosk", "name", "Kitchen", "enabled", true, "key", Wire.fingerprint("shared"))
 
-                            public JSONObject incoming(JSONObject b, String t, String h) {
-                                return Wire.obj("status", "off");
-                            }
+                    override fun incoming(body: JSONObject, token: String, host: String?): JSONObject =
+                        Wire.obj("status", "off")
 
-                            public JSONObject signal(String id, JSONObject b, String t, String h) {
-                                return Wire.obj("ok", false);
-                            }
+                    override fun signal(id: String, body: JSONObject, token: String, host: String?): JSONObject =
+                        Wire.obj("ok", false)
 
-                            public boolean allowAudio(String id, String t, String h) {
-                                return false;
-                            }
+                    override fun allowAudio(id: String, token: String?, host: String?): Boolean = false
 
-                            public void attach(String id, IntercomServer.Link l) {}
+                    override fun attach(id: String, link: IntercomServer.Link) {}
 
-                            public void message(
-                                    String id, IntercomServer.Link l, String t, byte[] b) {}
+                    override fun message(id: String, link: IntercomServer.Link, text: String?, bytes: ByteArray?) {}
 
-                            public void disconnected(String id, IntercomServer.Link l) {}
-                        },
-                        false,
-                        false);
-        kiosk.start(15000, true);
-        try (ServerSocket s = new ServerSocket(0)) {
-            closedPort = s.getLocalPort();
-        }
+                    override fun disconnected(id: String, link: IntercomServer.Link) {}
+                },
+                false,
+                false,
+            )
+        kiosk.start(15000, true)
+        ServerSocket(0).use { closedPort = it.localPort }
     }
 
     @After
-    public void tearDown() {
-        engine.running = false;
-        kiosk.stop();
-        engine.io.shutdownNow();
-        engine.timer.shutdownNow();
+    fun tearDown() {
+        engine.running = false
+        kiosk.stop()
+        engine.io.shutdownNow()
+        engine.timer.shutdownNow()
     }
 
-    private Peer peer(int port, String id, boolean manual, long seen) {
-        Peer p = new Peer("127.0.0.1", port, false);
-        p.id = id;
-        p.manual = manual;
-        p.seen = seen;
-        engine.peers.put(p.addressKey(), p);
-        return p;
-    }
-
-    @Test
-    public void aDeviceAtANewAddressReplacesItsOldEntry() {
-        long now = System.currentTimeMillis();
-        Peer old = peer(closedPort, "kiosk", false, now);
-        Peer added = peer(closedPort + 1, "kiosk", true, 0);
-        Peer current = peer(kiosk.getListeningPort(), "", false, now);
-        engine.probe(current);
-        assertTrue(current.ready);
-        assertFalse(engine.peers.containsKey(old.addressKey()));
-        assertTrue(engine.peers.containsKey(added.addressKey()));
+    private fun peer(port: Int, id: String, manual: Boolean, seen: Long): Peer {
+        val p = Peer("127.0.0.1", port, false)
+        p.id = id
+        p.manual = manual
+        p.seen = seen
+        engine.peers[p.addressKey()] = p
+        return p
     }
 
     @Test
-    public void aFoundDeviceThatStopsAnsweringIsDropped() {
-        long now = System.currentTimeMillis();
-        Peer gone = peer(closedPort, "kiosk", false, now - Engine.STALE_MS - 1000);
-        Peer recent = peer(closedPort + 1, "door", false, now);
-        Peer added = peer(closedPort + 2, "garden", true, 0);
-        engine.probe(gone);
-        engine.probe(recent);
-        engine.probe(added);
-        assertFalse(engine.peers.containsKey(gone.addressKey()));
-        assertEquals(Peer.Status.UNREACHABLE, recent.status);
-        assertTrue(engine.peers.containsKey(recent.addressKey()));
-        assertTrue(engine.peers.containsKey(added.addressKey()));
+    fun aDeviceAtANewAddressReplacesItsOldEntry() {
+        val now = System.currentTimeMillis()
+        val old = peer(closedPort, "kiosk", false, now)
+        val added = peer(closedPort + 1, "kiosk", true, 0)
+        val current = peer(kiosk.listeningPort, "", false, now)
+        engine.probe(current)
+        assertTrue(current.ready)
+        assertFalse(engine.peers.containsKey(old.addressKey()))
+        assertTrue(engine.peers.containsKey(added.addressKey()))
+    }
+
+    @Test
+    fun aFoundDeviceThatStopsAnsweringIsDropped() {
+        val now = System.currentTimeMillis()
+        val gone = peer(closedPort, "kiosk", false, now - Engine.STALE_MS - 1000)
+        val recent = peer(closedPort + 1, "door", false, now)
+        val added = peer(closedPort + 2, "garden", true, 0)
+        engine.probe(gone)
+        engine.probe(recent)
+        engine.probe(added)
+        assertFalse(engine.peers.containsKey(gone.addressKey()))
+        assertEquals(Peer.Status.UNREACHABLE, recent.status)
+        assertTrue(engine.peers.containsKey(recent.addressKey()))
+        assertTrue(engine.peers.containsKey(added.addressKey()))
     }
 
     /**
-     * A kiosk asked twice within a second answers 429: it stays as it was, not unreachable, and
-     * is asked again a moment later.
+     * A kiosk asked twice within a second answers 429: it stays as it was, not unreachable, and is
+     * asked again a moment later.
      */
     @Test
-    public void aKioskAskedTooOftenIsAskedAgain() throws Exception {
-        Peer p = peer(kiosk.getListeningPort(), "", false, System.currentTimeMillis());
-        engine.probe(p);
-        assertTrue(p.ready);
-        p.checked = 0;
-        engine.probe(p); // within the kiosk's second
-        assertTrue("a 429 took the kiosk offline", p.ready);
-        assertEquals(Peer.Status.READY, p.status);
-        long asked = p.checked;
-        long deadline = System.currentTimeMillis() + Engine.BUSY_RETRY_MS + 3000;
-        while (p.checked == asked && System.currentTimeMillis() < deadline) Thread.sleep(50);
-        assertNotEquals("not asked again", asked, p.checked);
+    fun aKioskAskedTooOftenIsAskedAgain() {
+        val p = peer(kiosk.listeningPort, "", false, System.currentTimeMillis())
+        engine.probe(p)
+        assertTrue(p.ready)
+        p.checked = 0
+        engine.probe(p) // within the kiosk's second
+        assertTrue("a 429 took the kiosk offline", p.ready)
+        assertEquals(Peer.Status.READY, p.status)
+        val asked = p.checked
+        val deadline = System.currentTimeMillis() + Engine.BUSY_RETRY_MS + 3000
+        while (p.checked == asked && System.currentTimeMillis() < deadline) Thread.sleep(50)
+        assertNotEquals("not asked again", asked, p.checked)
         while (System.currentTimeMillis() < deadline) {
-            synchronized (p) {
-                if (p.status == Peer.Status.READY && p.ready) return;
-            }
-            Thread.sleep(50);
+            synchronized(p) { if (p.status == Peer.Status.READY && p.ready) return }
+            Thread.sleep(50)
         }
-        fail("status after asking again: " + p.status);
+        fail("status after asking again: " + p.status)
     }
 }

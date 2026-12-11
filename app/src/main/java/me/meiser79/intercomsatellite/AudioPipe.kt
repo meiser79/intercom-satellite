@@ -1,429 +1,436 @@
-package me.meiser79.intercomsatellite;
+package me.meiser79.intercomsatellite
 
-import android.content.Context;
-import android.content.pm.PackageManager;
-import android.media.*;
-import android.media.audiofx.AcousticEchoCanceler;
-import android.os.Handler;
-import android.os.Looper;
-import android.os.Process;
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioFocusRequest
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioRecord
+import android.media.AudioTrack
+import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.os.Handler
+import android.os.Looper
+import android.os.Process
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.TimeUnit
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sqrt
 
-import java.util.Arrays;
-import java.util.List;
-import java.util.concurrent.ArrayBlockingQueue;
-import java.util.concurrent.TimeUnit;
-
-final class AudioPipe {
+internal class AudioPipe(private val context: Context, private val sink: Sink) {
     interface Sink {
-        void frame(byte[] bytes);
+        fun frame(bytes: ByteArray)
 
-        void failed(String message);
+        fun failed(message: String)
 
         /** The call moved to another output, such as from the earpiece to a headset. */
-        default void routed() {}
+        fun routed() {}
     }
-
-    private final AudioManager manager;
-    private final Context context;
-    private final Sink sink;
-    private final ArrayBlockingQueue<byte[]> queue = new ArrayBlockingQueue<>(6);
-    private volatile boolean running, sending;
-    volatile double level;
-    private AudioRecord record;
-    private AudioTrack track;
-    private AcousticEchoCanceler echo;
-    private Thread capture, playback;
-    private AudioFocusRequest focus;
-    private boolean managed;
-    private volatile boolean speakerOn, earpiece;
-    private final AudioDeviceCallback devices =
-            new AudioDeviceCallback() {
-                @Override
-                public void onAudioDevicesAdded(AudioDeviceInfo[] added) {
-                    route();
-                }
-
-                @Override
-                public void onAudioDevicesRemoved(AudioDeviceInfo[] removed) {
-                    route();
-                }
-            };
-    private boolean watchingDevices;
-
-    /** Preferred headset routes, most specific first. */
-    private static final int[] HEADSETS = {
-        AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
-        AudioDeviceInfo.TYPE_BLE_HEADSET,
-        AudioDeviceInfo.TYPE_HEARING_AID,
-        AudioDeviceInfo.TYPE_USB_HEADSET,
-        AudioDeviceInfo.TYPE_WIRED_HEADSET,
-        AudioDeviceInfo.TYPE_WIRED_HEADPHONES
-    };
 
     /** Takes the call's audio where it should go, while Android's Telecom holds the call. */
     interface Router {
         /** One of EARPIECE, SPEAKER and HEADSET. */
-        void route(int where);
+        fun route(where: Int)
     }
 
-    static final int EARPIECE = 0, SPEAKER = 1, HEADSET = 2;
-    private volatile Router router;
+    private val manager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private val queue = ArrayBlockingQueue<ByteArray>(6)
+    @Volatile private var running = false
+    @Volatile private var sending = false
+    @Volatile var level = 0.0
+    private var record: AudioRecord? = null
+    private var track: AudioTrack? = null
+    private var echo: AcousticEchoCanceler? = null
+    private var capture: Thread? = null
+    private var playback: Thread? = null
+    private var focus: AudioFocusRequest? = null
+    private var managed = false
+    @Volatile private var speakerOn = false
+    @Volatile private var earpiece = false
+    private val devices =
+        object : AudioDeviceCallback() {
+            override fun onAudioDevicesAdded(added: Array<AudioDeviceInfo>) {
+                route()
+            }
+
+            override fun onAudioDevicesRemoved(removed: Array<AudioDeviceInfo>) {
+                route()
+            }
+        }
+    private var watchingDevices = false
+    @Volatile private var router: Router? = null
+
+    @Volatile var microphoneAvailable = false
+    @Volatile var microphoneProblem = ""
+    @Volatile var startupStep = ""
+    private var diagnostics = CallDiagnostics()
 
     /**
-     * Telecom holds the call, or no longer: audio started after leaves focus, mode and route to
-     * it, as Telecom asks, and only says where the call should play.
+     * Telecom holds the call, or no longer: audio started after leaves focus, mode and route to it,
+     * as Telecom asks, and only says where the call should play.
      */
-    void router(Router r) {
-        router = r;
+    fun router(r: Router?) {
+        router = r
     }
 
     /** Where Telecom plays the call now: whether that is the earpiece. */
-    void routedTo(boolean ear) {
-        if (!managed || ear == earpiece) return;
-        earpiece = ear;
-        sink.routed();
+    fun routedTo(ear: Boolean) {
+        if (!managed || ear == earpiece) return
+        earpiece = ear
+        sink.routed()
     }
 
-    volatile boolean microphoneAvailable;
-    volatile String microphoneProblem = "", startupStep = "";
-    private CallDiagnostics diagnostics = new CallDiagnostics();
-
-    void diagnostics(CallDiagnostics d) {
-        diagnostics = d;
+    fun diagnostics(d: CallDiagnostics) {
+        diagnostics = d
     }
 
-    AudioPipe(Context c, Sink sink) {
-        context = c;
-        manager = (AudioManager) c.getSystemService(Context.AUDIO_SERVICE);
-        this.sink = sink;
-    }
-
-    synchronized void start(boolean microphone) throws Exception {
-        if (running) return;
-        microphoneAvailable = false;
-        microphoneProblem = "";
-        startupStep = "audio focus";
-        managed = router != null;
-        AudioAttributes attr =
-                new AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                        .build();
+    @Synchronized
+    fun start(microphone: Boolean) {
+        if (running) return
+        microphoneAvailable = false
+        microphoneProblem = ""
+        startupStep = "audio focus"
+        managed = router != null
+        val attr =
+            AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build()
         if (!managed) {
-            focus =
-                    new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
-                            .setAudioAttributes(attr)
-                            .setOnAudioFocusChangeListener(
-                                    change -> {
-                                        if (running
-                                                && (change == AudioManager.AUDIOFOCUS_LOSS
-                                                        || change
-                                                                == AudioManager
-                                                                        .AUDIOFOCUS_LOSS_TRANSIENT))
-                                            sink.failed(context.getString(R.string.err_interrupted_call));
-                                    },
-                                    new Handler(Looper.getMainLooper()))
-                            .build();
-            if (manager.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
-                throw new Exception("Audio is busy");
-            startupStep = "audio mode";
-            manager.setMode(AudioManager.MODE_IN_COMMUNICATION);
+            val request =
+                AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                    .setAudioAttributes(attr)
+                    .setOnAudioFocusChangeListener(
+                        { change ->
+                            if (running &&
+                                (change == AudioManager.AUDIOFOCUS_LOSS ||
+                                    change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+                            ) sink.failed(context.getString(R.string.err_interrupted_call))
+                        },
+                        Handler(Looper.getMainLooper()),
+                    )
+                    .build()
+            focus = request
+            if (manager.requestAudioFocus(request) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
+                throw Exception("Audio is busy")
+            startupStep = "audio mode"
+            manager.mode = AudioManager.MODE_IN_COMMUNICATION
         }
         try {
-            speaker(!microphone && !headsetConnected());
-        } catch (RuntimeException ex) {
-            diagnostics.error("Speaker selection (optional)", ex);
+            speaker(!microphone && !headsetConnected())
+        } catch (ex: RuntimeException) {
+            diagnostics.error("Speaker selection (optional)", ex)
         }
-        manager.registerAudioDeviceCallback(devices, new Handler(Looper.getMainLooper()));
-        watchingDevices = true;
-        startupStep = "playback";
-        AudioFormat format =
-                new AudioFormat.Builder()
-                        .setSampleRate(Wire.RATE)
-                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                        .build();
-        track =
-                new AudioTrack.Builder()
-                        .setAudioAttributes(attr)
-                        .setAudioFormat(format)
-                        .setTransferMode(AudioTrack.MODE_STREAM)
-                        .setBufferSizeInBytes(
-                                Math.max(
-                                        7680,
-                                        AudioTrack.getMinBufferSize(
-                                                Wire.RATE,
-                                                AudioFormat.CHANNEL_OUT_MONO,
-                                                AudioFormat.ENCODING_PCM_16BIT)))
-                        .build();
-        if (track.getState() != AudioTrack.STATE_INITIALIZED)
-            throw new Exception("Speaker unavailable");
+        manager.registerAudioDeviceCallback(devices, Handler(Looper.getMainLooper()))
+        watchingDevices = true
+        startupStep = "playback"
+        val format =
+            AudioFormat.Builder()
+                .setSampleRate(Wire.RATE)
+                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                .build()
+        val out =
+            AudioTrack.Builder()
+                .setAudioAttributes(attr)
+                .setAudioFormat(format)
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .setBufferSizeInBytes(
+                    max(
+                        7680,
+                        AudioTrack.getMinBufferSize(
+                            Wire.RATE,
+                            AudioFormat.CHANNEL_OUT_MONO,
+                            AudioFormat.ENCODING_PCM_16BIT,
+                        ),
+                    )
+                )
+                .build()
+        track = out
+        if (out.state != AudioTrack.STATE_INITIALIZED) throw Exception("Speaker unavailable")
         if (microphone) {
-            startupStep = "microphone";
-            openMicrophone();
+            startupStep = "microphone"
+            openMicrophone()
         }
-        startupStep = "Wiedergabe starten";
-        track.play();
-        running = true;
+        startupStep = "Wiedergabe starten"
+        out.play()
+        running = true
         playback =
-                new Thread(
-                        () -> {
-                            Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO);
+            Thread(
+                    {
+                        Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
+                        try {
+                            while (running) {
+                                val b = queue.poll(200, TimeUnit.MILLISECONDS) ?: continue
+                                out.write(b, 0, b.size, AudioTrack.WRITE_BLOCKING)
+                                if (!sending) level = meter(b)
+                            }
+                        } catch (e: Exception) {
+                            if (running)
+                                sink.failed(context.getString(R.string.err_playback_interrupted))
+                        }
+                    },
+                    "intercom-playback",
+                )
+                .apply { start() }
+        val mic = record
+        if (mic != null) {
+            capture =
+                Thread(
+                        {
+                            Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
+                            val frame = ByteArray(Wire.FRAME_BYTES)
+                            var filled = 0
                             try {
                                 while (running) {
-                                    byte[] b = queue.poll(200, TimeUnit.MILLISECONDS);
-                                    if (b != null) {
-                                        track.write(b, 0, b.length, AudioTrack.WRITE_BLOCKING);
-                                        if (!sending) level = meter(b);
+                                    val n =
+                                        mic.read(
+                                            frame,
+                                            filled,
+                                            frame.size - filled,
+                                            AudioRecord.READ_BLOCKING,
+                                        )
+                                    check(n >= 0)
+                                    filled += n
+                                    if (filled == frame.size) {
+                                        if (sending) {
+                                            level = meter(frame)
+                                            sink.frame(frame.copyOf())
+                                        }
+                                        filled = 0
                                     }
                                 }
-                            } catch (Exception e) {
-                                if (running) sink.failed(context.getString(R.string.err_playback_interrupted));
+                            } catch (e: Exception) {
+                                if (running) {
+                                    diagnostics.error("Reading microphone", e)
+                                    sink.failed(context.getString(R.string.err_mic_interrupted))
+                                }
                             }
                         },
-                        "intercom-playback");
-        playback.start();
-        if (record != null) {
-            capture =
-                    new Thread(
-                            () -> {
-                                Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO);
-                                byte[] frame = new byte[Wire.FRAME_BYTES];
-                                int filled = 0;
-                                try {
-                                    while (running) {
-                                        int n =
-                                                record.read(
-                                                        frame,
-                                                        filled,
-                                                        frame.length - filled,
-                                                        AudioRecord.READ_BLOCKING);
-                                        if (n < 0) throw new IllegalStateException();
-                                        filled += n;
-                                        if (filled == frame.length) {
-                                            if (sending) {
-                                                level = meter(frame);
-                                                sink.frame(Arrays.copyOf(frame, frame.length));
-                                            }
-                                            filled = 0;
-                                        }
-                                    }
-                                } catch (Exception e) {
-                                    if (running) {
-                                        diagnostics.error("Reading microphone", e);
-                                        sink.failed(context.getString(R.string.err_mic_interrupted));
-                                    }
-                                }
-                            },
-                            "intercom-microphone");
-            capture.start();
+                        "intercom-microphone",
+                    )
+                    .apply { start() }
         }
-        startupStep = "ready";
+        startupStep = "ready"
         diagnostics.event(
-                microphoneAvailable
-                        ? "Audio ready, microphone can be enabled"
-                        : "Audio ready, listen only");
+            if (microphoneAvailable) "Audio ready, microphone can be enabled"
+            else "Audio ready, listen only"
+        )
     }
 
-    private void openMicrophone() {
-        if (context.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
-                != PackageManager.PERMISSION_GRANTED) {
-            microphoneProblem = context.getString(R.string.mic_problem_permission);
-            diagnostics.event(microphoneProblem);
-            return;
+    private fun openMicrophone() {
+        if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            microphoneProblem = context.getString(R.string.mic_problem_permission)
+            diagnostics.event(microphoneProblem)
+            return
         }
-        int[] sources = {
-            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-            MediaRecorder.AudioSource.VOICE_RECOGNITION,
-            MediaRecorder.AudioSource.MIC
-        };
-        for (int source : sources) {
+        val sources =
+            intArrayOf(
+                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                MediaRecorder.AudioSource.MIC,
+            )
+        for (source in sources) {
             try {
-                int minimum =
-                        AudioRecord.getMinBufferSize(
-                                Wire.RATE,
-                                AudioFormat.CHANNEL_IN_MONO,
-                                AudioFormat.ENCODING_PCM_16BIT);
-                if (minimum <= 0) throw new IllegalStateException("unsupported capture format");
-                record =
-                        new AudioRecord(
-                                source,
-                                Wire.RATE,
-                                AudioFormat.CHANNEL_IN_MONO,
-                                AudioFormat.ENCODING_PCM_16BIT,
-                                Math.max(10240, minimum));
-                if (record.getState() != AudioRecord.STATE_INITIALIZED)
-                    throw new IllegalStateException("capture not initialized");
+                val minimum =
+                    AudioRecord.getMinBufferSize(
+                        Wire.RATE,
+                        AudioFormat.CHANNEL_IN_MONO,
+                        AudioFormat.ENCODING_PCM_16BIT,
+                    )
+                check(minimum > 0) { "unsupported capture format" }
+                val mic =
+                    AudioRecord(
+                        source,
+                        Wire.RATE,
+                        AudioFormat.CHANNEL_IN_MONO,
+                        AudioFormat.ENCODING_PCM_16BIT,
+                        max(10240, minimum),
+                    )
+                record = mic
+                check(mic.state == AudioRecord.STATE_INITIALIZED) { "capture not initialized" }
                 // Some devices advertise an effect they cannot instantiate. It must not end a call.
                 try {
                     if (AcousticEchoCanceler.isAvailable()) {
-                        echo = AcousticEchoCanceler.create(record.getAudioSessionId());
-                        if (echo != null) echo.setEnabled(true);
+                        echo = AcousticEchoCanceler.create(mic.audioSessionId)
+                        echo?.enabled = true
                     }
-                } catch (RuntimeException effectError) {
-                    diagnostics.error("Echo cancellation (optional)", effectError);
-                    if (echo != null)
-                        try {
-                            echo.release();
-                        } catch (RuntimeException ignored) {
-                        }
-                    echo = null;
+                } catch (effectError: RuntimeException) {
+                    diagnostics.error("Echo cancellation (optional)", effectError)
+                    releaseEcho()
                 }
-                record.startRecording();
-                if (record.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING)
-                    throw new IllegalStateException("capture did not start");
-                microphoneAvailable = true;
-                diagnostics.event("Microphone source " + source + " started");
-                return;
-            } catch (RuntimeException ex) {
-                diagnostics.error("Microphone source " + source, ex);
-                if (echo != null)
-                    try {
-                        echo.release();
-                    } catch (RuntimeException ignored) {
-                    }
-                echo = null;
-                if (record != null)
-                    try {
-                        record.release();
-                    } catch (RuntimeException ignored) {
-                    }
-                record = null;
+                mic.startRecording()
+                check(mic.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                    "capture did not start"
+                }
+                microphoneAvailable = true
+                diagnostics.event("Microphone source $source started")
+                return
+            } catch (ex: RuntimeException) {
+                diagnostics.error("Microphone source $source", ex)
+                releaseEcho()
+                try {
+                    record?.release()
+                } catch (ignored: RuntimeException) {
+                }
+                record = null
             }
         }
-        microphoneProblem = context.getString(R.string.mic_problem_source);
+        microphoneProblem = context.getString(R.string.mic_problem_source)
     }
 
-    void sending(boolean on) {
-        sending = on && microphoneAvailable;
+    private fun releaseEcho() {
+        try {
+            echo?.release()
+        } catch (ignored: RuntimeException) {
+        }
+        echo = null
     }
 
-    void receive(byte[] b) {
-        if (!running || b.length == 0 || b.length > 8192 || (b.length & 1) != 0) return;
+    fun sending(on: Boolean) {
+        sending = on && microphoneAvailable
+    }
+
+    fun receive(b: ByteArray) {
+        if (!running || b.isEmpty() || b.size > 8192 || b.size and 1 != 0) return
         if (!queue.offer(b)) {
-            queue.poll();
-            queue.offer(b);
+            queue.poll()
+            queue.offer(b)
         }
     }
 
-    void speaker(boolean on) {
-        speakerOn = on;
-        route();
+    fun speaker(on: Boolean) {
+        speakerOn = on
+        route()
     }
 
     /** Whether the call plays from the earpiece, so the phone is held to the ear. */
-    boolean earpiece() {
-        return running && earpiece;
-    }
+    fun earpiece(): Boolean = running && earpiece
 
-    boolean headsetConnected() {
-        return headset() != null;
-    }
+    fun headsetConnected(): Boolean = headset() != null
 
-    private AudioDeviceInfo headset() {
-        if (manager == null) return null;
-        List<AudioDeviceInfo> available = manager.getAvailableCommunicationDevices();
-        for (int type : HEADSETS)
-            for (AudioDeviceInfo d : available) if (d.getType() == type) return d;
-        return null;
+    private fun headset(): AudioDeviceInfo? {
+        val available = manager.availableCommunicationDevices
+        for (type in HEADSETS) available.firstOrNull { it.type == type }?.let { return it }
+        return null
     }
 
     /** Speaker when requested, otherwise a connected headset, otherwise the earpiece. */
-    private void route() {
+    private fun route() {
         if (managed) {
-            Router r = router;
-            if (r != null) r.route(speakerOn ? SPEAKER : headset() != null ? HEADSET : EARPIECE);
-            return;
+            router?.route(
+                when {
+                    speakerOn -> SPEAKER
+                    headset() != null -> HEADSET
+                    else -> EARPIECE
+                }
+            )
+            return
         }
         try {
-            AudioDeviceInfo target = speakerOn ? null : headset();
+            var target = if (speakerOn) null else headset()
             if (target == null) {
-                int type =
-                        speakerOn
-                                ? AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
-                                : AudioDeviceInfo.TYPE_BUILTIN_EARPIECE;
-                for (AudioDeviceInfo d : manager.getAvailableCommunicationDevices())
-                    if (d.getType() == type) {
-                        target = d;
-                        break;
-                    }
+                val type =
+                    if (speakerOn) AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+                    else AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
+                target = manager.availableCommunicationDevices.firstOrNull { it.type == type }
             }
-            AudioDeviceInfo current = manager.getCommunicationDevice();
-            if (target != null && (current == null || current.getId() != target.getId())) {
-                manager.setCommunicationDevice(target);
-                diagnostics.event("Audio route: " + target.getType());
+            val current = manager.communicationDevice
+            if (target != null && (current == null || current.id != target.id)) {
+                manager.setCommunicationDevice(target)
+                diagnostics.event("Audio route: " + target.type)
             }
-            boolean ear =
-                    target != null && target.getType() == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE;
+            val ear = target != null && target.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
             if (ear != earpiece) {
-                earpiece = ear;
-                sink.routed();
+                earpiece = ear
+                sink.routed()
             }
-        } catch (RuntimeException ex) {
-            diagnostics.error("Audio routing (optional)", ex);
+        } catch (ex: RuntimeException) {
+            diagnostics.error("Audio routing (optional)", ex)
         }
     }
 
-    synchronized void stop() {
-        running = false;
-        earpiece = false;
-        sending = false;
-        microphoneAvailable = false;
-        level = 0;
-        if (record != null)
-            try {
-                record.stop();
-            } catch (Exception ignored) {
+    @Synchronized
+    fun stop() {
+        running = false
+        earpiece = false
+        sending = false
+        microphoneAvailable = false
+        level = 0.0
+        try {
+            record?.stop()
+        } catch (ignored: Exception) {
+        }
+        try {
+            track?.let {
+                it.pause()
+                it.flush()
             }
-        if (track != null)
-            try {
-                track.pause();
-                track.flush();
-            } catch (Exception ignored) {
-            }
-        join(capture);
-        join(playback);
-        if (record != null) {
-            record.release();
-            record = null;
+        } catch (ignored: Exception) {
         }
-        if (track != null) {
-            track.release();
-            track = null;
-        }
-        if (echo != null) {
-            echo.release();
-            echo = null;
-        }
-        queue.clear();
+        join(capture)
+        join(playback)
+        record?.release()
+        record = null
+        track?.release()
+        track = null
+        echo?.release()
+        echo = null
+        queue.clear()
         if (watchingDevices) {
-            manager.unregisterAudioDeviceCallback(devices);
-            watchingDevices = false;
+            manager.unregisterAudioDeviceCallback(devices)
+            watchingDevices = false
         }
         if (!managed) {
-            manager.clearCommunicationDevice();
-            manager.setMode(AudioManager.MODE_NORMAL);
-            if (focus != null) manager.abandonAudioFocusRequest(focus);
+            manager.clearCommunicationDevice()
+            manager.mode = AudioManager.MODE_NORMAL
+            focus?.let { manager.abandonAudioFocusRequest(it) }
         }
-        focus = null;
-        managed = false;
+        focus = null
+        managed = false
     }
 
-    private void join(Thread t) {
-        if (t != null && t != Thread.currentThread())
+    private fun join(t: Thread?) {
+        if (t != null && t !== Thread.currentThread())
             try {
-                t.join(600);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
+                t.join(600)
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
             }
     }
 
-    static double meter(byte[] b) {
-        double sum = 0;
-        for (int i = 0; i + 1 < b.length; i += 2) {
-            int v = (short) ((b[i] & 255) | (b[i + 1] << 8));
-            sum += (double) v * v;
+    companion object {
+        const val EARPIECE = 0
+        const val SPEAKER = 1
+        const val HEADSET = 2
+
+        /** Preferred headset routes, most specific first. */
+        private val HEADSETS =
+            intArrayOf(
+                AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+                AudioDeviceInfo.TYPE_BLE_HEADSET,
+                AudioDeviceInfo.TYPE_HEARING_AID,
+                AudioDeviceInfo.TYPE_USB_HEADSET,
+                AudioDeviceInfo.TYPE_WIRED_HEADSET,
+                AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+            )
+
+        fun meter(b: ByteArray): Double {
+            var sum = 0.0
+            var i = 0
+            while (i + 1 < b.size) {
+                val v = ((b[i].toInt() and 255) or (b[i + 1].toInt() shl 8)).toShort().toInt()
+                sum += v.toDouble() * v
+                i += 2
+            }
+            return min(1.0, sqrt(sum / max(1, b.size / 2)) / 8000)
         }
-        return Math.min(1, Math.sqrt(sum / Math.max(1, b.length / 2)) / 8000);
     }
 }

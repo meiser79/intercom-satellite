@@ -1,212 +1,208 @@
-package me.meiser79.intercomsatellite;
+package me.meiser79.intercomsatellite
 
-import static org.junit.Assert.*;
-import static org.mockito.Mockito.*;
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.mockito.ArgumentMatchers.anyBoolean
+import org.mockito.Mockito.mock
+import org.mockito.Mockito.never
+import org.mockito.Mockito.verify
+import org.mockito.Mockito.`when`
 
-import org.json.JSONObject;
-import org.junit.*;
+class AnnouncementTest {
+    private lateinit var engine: Engine
+    private lateinit var audio: AudioPipe
+    private lateinit var accepting: IntercomServer
+    private lateinit var declining: IntercomServer
+    private val connected = CountDownLatch(1)
+    private val wire = Wire("shared")
+    private val goodInvites = AtomicInteger()
+    private val badInvites = AtomicInteger()
 
-import java.util.Set;
-import java.util.concurrent.*;
-import java.util.concurrent.atomic.AtomicInteger;
+    private fun kiosk(status: String, acceptsAudio: Boolean = true): IntercomServer.Listener =
+        object : IntercomServer.Listener {
+            override fun identity(host: String?, port: Int): JSONObject = Wire.obj("id", status)
 
-public class AnnouncementTest {
-    Engine engine;
-    AudioPipe audio;
-    IntercomServer accepting, declining;
-    CountDownLatch connected = new CountDownLatch(1);
-    Wire wire = new Wire("shared");
-    AtomicInteger goodInvites = new AtomicInteger(), badInvites = new AtomicInteger();
-
-    IntercomServer.Listener kiosk(String status) {
-        return kiosk(status, true);
-    }
-
-    IntercomServer.Listener kiosk(String status, boolean acceptsAudio) {
-        return new IntercomServer.Listener() {
-            public JSONObject identity(String host, int port) {
-                return Wire.obj("id", status);
+            override fun incoming(body: JSONObject, token: String, host: String?): JSONObject {
+                if (wire.verify(token, body.optString("call")) == null) return Wire.obj("code", 403)
+                (if (status == "listening") goodInvites else badInvites).incrementAndGet()
+                return Wire.obj("status", status)
             }
 
-            public JSONObject incoming(JSONObject body, String token, String host) {
-                if (wire.verify(token, body.optString("call")) == null)
-                    return Wire.obj("code", 403);
-                (status.equals("listening") ? goodInvites : badInvites).incrementAndGet();
-                return Wire.obj("status", status);
+            override fun signal(id: String, body: JSONObject, token: String, host: String?): JSONObject =
+                Wire.obj("ok", wire.verify(token, id) != null)
+
+            override fun allowAudio(id: String, token: String?, host: String?): Boolean =
+                acceptsAudio && wire.verify(token, id) != null
+
+            override fun attach(id: String, link: IntercomServer.Link) {
+                connected.countDown()
             }
 
-            public JSONObject signal(String id, JSONObject body, String token, String host) {
-                return Wire.obj("ok", wire.verify(token, id) != null);
-            }
+            override fun message(id: String, link: IntercomServer.Link, text: String?, bytes: ByteArray?) {}
 
-            public boolean allowAudio(String id, String token, String host) {
-                return acceptsAudio && wire.verify(token, id) != null;
-            }
-
-            public void attach(String id, IntercomServer.Link link) {
-                connected.countDown();
-            }
-
-            public void message(String id, IntercomServer.Link link, String text, byte[] bytes) {}
-
-            public void disconnected(String id, IntercomServer.Link link) {}
-        };
-    }
+            override fun disconnected(id: String, link: IntercomServer.Link) {}
+        }
 
     @Before
-    public void setup() throws Exception {
-        Config config = mock(Config.class);
-        when(config.key()).thenReturn("shared");
-        when(config.id()).thenReturn("phone");
-        when(config.name()).thenReturn("Phone");
-        audio = mock(AudioPipe.class);
-        audio.microphoneAvailable = true;
-        engine = new Engine(null, new TestMessages(), config, () -> {}, audio);
-        engine.running = true;
-        accepting = new IntercomServer(0, kiosk("listening"), false, false);
-        accepting.start(15000, true);
-        declining = new IntercomServer(0, kiosk("busy"), false, false);
-        declining.start(15000, true);
-        Peer good = new Peer("127.0.0.1", accepting.getListeningPort(), false);
-        good.id = "good";
-        good.name = "Kitchen";
-        good.ready = true;
-        Peer bad = new Peer("127.0.0.1", declining.getListeningPort(), false);
-        bad.id = "bad";
-        bad.name = "Hall";
-        bad.ready = true;
-        engine.peers.put(good.addressKey(), good);
-        engine.peers.put(bad.addressKey(), bad);
+    fun setup() {
+        val config = mock(Config::class.java)
+        `when`(config.key()).thenReturn("shared")
+        `when`(config.id()).thenReturn("phone")
+        `when`(config.name()).thenReturn("Phone")
+        audio = mock(AudioPipe::class.java)
+        `when`(audio.microphoneAvailable).thenReturn(true)
+        engine = Engine(null, TestMessages(), config, {}, audio)
+        engine.running = true
+        accepting = IntercomServer(0, kiosk("listening"), false, false)
+        accepting.start(15000, true)
+        declining = IntercomServer(0, kiosk("busy"), false, false)
+        declining.start(15000, true)
+        val good = Peer("127.0.0.1", accepting.listeningPort, false)
+        good.id = "good"
+        good.name = "Kitchen"
+        good.ready = true
+        val bad = Peer("127.0.0.1", declining.listeningPort, false)
+        bad.id = "bad"
+        bad.name = "Hall"
+        bad.ready = true
+        engine.peers[good.addressKey()] = good
+        engine.peers[bad.addressKey()] = bad
     }
 
     @After
-    public void cleanup() {
-        engine.stop();
-        accepting.stop();
-        declining.stop();
+    fun cleanup() {
+        engine.stop()
+        accepting.stop()
+        declining.stop()
     }
 
     @Test
-    public void rejectionOfOneKioskKeepsOtherAnnouncementOpen() throws Exception {
-        engine.announce();
-        awaitConnected();
-        verify(audio).start(true);
-        awaitDetail("Hall · Kiosk is busy");
-        assertEquals("broadcasting", engine.state);
-        engine.talk(true);
-        assertTrue(engine.sending);
-        verify(audio).sending(true);
-        engine.finish("Announcement ended", true);
-        assertEquals("idle", engine.state);
+    fun rejectionOfOneKioskKeepsOtherAnnouncementOpen() {
+        engine.announce()
+        awaitConnected()
+        verify(audio).start(true)
+        awaitDetail("Hall · Kiosk is busy")
+        assertEquals("broadcasting", engine.state)
+        engine.talk(true)
+        assertTrue(engine.sending)
+        verify(audio).sending(true)
+        engine.finish("Announcement ended", true)
+        assertEquals("idle", engine.state)
     }
 
     /**
-     * The engine adds the link and then writes the room's status in one block under its own
-     * lock, so the link is only checked under that lock; otherwise the status may still lag.
+     * The engine adds the link and then writes the room's status in one block under its own lock,
+     * so the link is only checked under that lock; otherwise the status may still lag.
      */
-    void awaitConnected() throws Exception {
-        assertTrue(connected.await(10, TimeUnit.SECONDS));
-        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+    private fun awaitConnected() {
+        assertTrue(connected.await(10, TimeUnit.SECONDS))
+        val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
         while (System.nanoTime() < until) {
-            synchronized (engine) {
-                if (!engine.announcementLinks.isEmpty()) break;
-            }
-            Thread.sleep(10);
+            if (synchronized(engine) { engine.announcementLinks.isNotEmpty() }) break
+            Thread.sleep(10)
         }
-        assertEquals("broadcasting", engine.state);
-        assertEquals(1, engine.announcementLinks.size());
+        assertEquals("broadcasting", engine.state)
+        assertEquals(1, engine.announcementLinks.size)
     }
 
-    void finishAndDrain() throws Exception {
-        engine.finish("Test ended", true);
-        engine.io.shutdown();
-        assertTrue(engine.io.awaitTermination(10, TimeUnit.SECONDS));
+    private fun finishAndDrain() {
+        engine.finish("Test ended", true)
+        engine.io.shutdown()
+        assertTrue(engine.io.awaitTermination(10, TimeUnit.SECONDS))
     }
 
-    void awaitDetail(String expected) throws Exception {
-        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-        while (!engine.detail.contains(expected) && System.nanoTime() < until) Thread.sleep(10);
-        assertTrue(engine.detail, engine.detail.contains(expected));
-    }
-
-    @Test
-    public void selectedGroupNeverInvitesOtherAvailableKiosks() throws Exception {
-        engine.announce(Set.of("good"), "Ground floor");
-        awaitConnected();
-        assertEquals("Ground floor", engine.announcementTitle);
-        assertTrue(engine.detail.contains("Kitchen · Connected"));
-        assertFalse(engine.detail.contains("Hall"));
-        finishAndDrain();
-        assertEquals(1, goodInvites.get());
-        assertEquals(0, badInvites.get());
+    private fun awaitDetail(expected: String) {
+        val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        while (!engine.detail.contains(expected) && System.nanoTime() < until) Thread.sleep(10)
+        assertTrue(engine.detail, engine.detail.contains(expected))
     }
 
     @Test
-    public void emptyOrOfflineGroupNeverFallsBackToEveryone() throws Exception {
-        engine.announce(Set.of(), "Empty");
-        assertEquals("idle", engine.state);
-        engine.announce(Set.of("offline"), "Offline");
-        assertEquals("idle", engine.state);
-        assertTrue(engine.detail.contains("reachable"));
-        assertEquals(0, goodInvites.get());
-        assertEquals(0, badInvites.get());
-        verify(audio, never()).start(anyBoolean());
+    fun selectedGroupNeverInvitesOtherAvailableKiosks() {
+        engine.announce(setOf("good"), "Ground floor")
+        awaitConnected()
+        assertEquals("Ground floor", engine.announcementTitle)
+        assertTrue(engine.detail.contains("Kitchen · Connected"))
+        assertFalse(engine.detail.contains("Hall"))
+        finishAndDrain()
+        assertEquals(1, goodInvites.get())
+        assertEquals(0, badInvites.get())
     }
 
     @Test
-    public void sameIdentityOnTwoAddressesIsInvitedOnlyOnce() throws Exception {
-        Peer duplicate = new Peer("localhost", accepting.getListeningPort(), false);
-        duplicate.id = "good";
-        duplicate.ready = true;
-        engine.peers.put(duplicate.addressKey(), duplicate);
-        engine.announce(Set.of("good"), "Kitchen");
-        awaitConnected();
-        finishAndDrain();
-        assertEquals(1, goodInvites.get());
-        assertEquals(0, badInvites.get());
+    fun emptyOrOfflineGroupNeverFallsBackToEveryone() {
+        engine.announce(setOf(), "Empty")
+        assertEquals("idle", engine.state)
+        engine.announce(setOf("offline"), "Offline")
+        assertEquals("idle", engine.state)
+        assertTrue(engine.detail.contains("reachable"))
+        assertEquals(0, goodInvites.get())
+        assertEquals(0, badInvites.get())
+        verify(audio, never()).start(anyBoolean())
     }
 
     @Test
-    public void offlineMemberIsShownWithoutStoppingAvailableRoom() throws Exception {
-        Peer offline = new Peer("192.0.2.10", 2324, false);
-        offline.id = "bedroom";
-        offline.name = "Bedroom";
-        offline.status = Peer.Status.UNREACHABLE;
-        engine.peers.put(offline.addressKey(), offline);
-        engine.announce(Set.of("good", "bedroom"), "Downstairs");
-        awaitConnected();
-        assertTrue(engine.detail.contains("1 of 2 kiosks connected"));
-        assertTrue(engine.detail.contains("Bedroom · Unreachable"));
+    fun sameIdentityOnTwoAddressesIsInvitedOnlyOnce() {
+        val duplicate = Peer("localhost", accepting.listeningPort, false)
+        duplicate.id = "good"
+        duplicate.ready = true
+        engine.peers[duplicate.addressKey()] = duplicate
+        engine.announce(setOf("good"), "Kitchen")
+        awaitConnected()
+        finishAndDrain()
+        assertEquals(1, goodInvites.get())
+        assertEquals(0, badInvites.get())
     }
 
     @Test
-    public void allRejectedEndsWithVisibleReasonButNoRoomNameInDiagnostics() throws Exception {
-        engine.announce(Set.of("bad"), "Upstairs");
-        awaitDetail("Announcement ended");
-        assertEquals("idle", engine.state);
-        assertTrue(engine.detail.contains("Hall · Kiosk is busy"));
-        assertFalse(engine.diagnostics.report().contains("Hall"));
+    fun offlineMemberIsShownWithoutStoppingAvailableRoom() {
+        val offline = Peer("192.0.2.10", 2324, false)
+        offline.id = "bedroom"
+        offline.name = "Bedroom"
+        offline.status = Peer.Status.UNREACHABLE
+        engine.peers[offline.addressKey()] = offline
+        engine.announce(setOf("good", "bedroom"), "Downstairs")
+        awaitConnected()
+        assertTrue(engine.detail.contains("1 of 2 kiosks connected"))
+        assertTrue(engine.detail.contains("Bedroom · Unreachable"))
     }
 
     @Test
-    public void failedAudioHandshakeDoesNotInterruptOtherRecipients() throws Exception {
-        IntercomServer broken = new IntercomServer(0, kiosk("listening", false), false, false);
-        broken.start(15000, true);
+    fun allRejectedEndsWithVisibleReasonButNoRoomNameInDiagnostics() {
+        engine.announce(setOf("bad"), "Upstairs")
+        awaitDetail("Announcement ended")
+        assertEquals("idle", engine.state)
+        assertTrue(engine.detail.contains("Hall · Kiosk is busy"))
+        assertFalse(engine.diagnostics.report().contains("Hall"))
+    }
+
+    @Test
+    fun failedAudioHandshakeDoesNotInterruptOtherRecipients() {
+        val broken = IntercomServer(0, kiosk("listening", false), false, false)
+        broken.start(15000, true)
         try {
-            Peer peer = new Peer("127.0.0.1", broken.getListeningPort(), false);
-            peer.id = "broken";
-            peer.name = "Office";
-            peer.ready = true;
-            engine.peers.put(peer.addressKey(), peer);
-            engine.announce(Set.of("good", "broken"), "Downstairs");
-            awaitConnected();
-            awaitDetail("Office · Connection ended");
-            assertEquals("broadcasting", engine.state);
-            assertEquals(1, engine.announcementLinks.size());
-            engine.talk(true);
-            assertTrue(engine.sending);
+            val peer = Peer("127.0.0.1", broken.listeningPort, false)
+            peer.id = "broken"
+            peer.name = "Office"
+            peer.ready = true
+            engine.peers[peer.addressKey()] = peer
+            engine.announce(setOf("good", "broken"), "Downstairs")
+            awaitConnected()
+            awaitDetail("Office · Connection ended")
+            assertEquals("broadcasting", engine.state)
+            assertEquals(1, engine.announcementLinks.size)
+            engine.talk(true)
+            assertTrue(engine.sending)
         } finally {
-            broken.stop();
+            broken.stop()
         }
     }
 }
