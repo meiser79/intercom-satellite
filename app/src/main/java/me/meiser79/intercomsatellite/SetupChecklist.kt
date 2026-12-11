@@ -14,7 +14,7 @@ import androidx.core.net.toUri
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 
 /**
- * Asks for what calls need: notifications, the microphone, the camera for video calls, background
+ * Asks for what calls need: notifications, the microphone, the local network for kiosks at home, the camera for video calls, background
  * reception and calls on the lock screen. Each question comes once per install or update, as
  * installing an update can take a permission back. A question put off goes on to the next at once;
  * one answered on a system screen goes on when the app is back, so that answer is in first.
@@ -47,6 +47,18 @@ internal object SetupChecklist {
             permissions.require(
                 Manifest.permission.RECORD_AUDIO,
                 R.string.toast_mic_permission_denied,
+                true,
+                later,
+            )
+        } else if (Build.VERSION.SDK_INT >= 37 &&
+            ask(
+                "setupLocalNetworkAt",
+                !permissions.has(Manifest.permission.ACCESS_LOCAL_NETWORK),
+            )
+        ) {
+            permissions.require(
+                Manifest.permission.ACCESS_LOCAL_NETWORK,
+                R.string.toast_local_network_denied,
                 true,
                 later,
             )

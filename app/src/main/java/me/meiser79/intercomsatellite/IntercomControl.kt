@@ -8,17 +8,54 @@ import androidx.appcompat.app.AppCompatActivity
 
 /** Starts, reloads and stops the foreground service. */
 internal object IntercomControl {
+    /**
+     * Asks for what is missing, one after the other: notifications, the local network, without
+     * which Android 17 keeps the kiosks out of reach, the microphone and, for video calls, the
+     * camera. Only without the local network Intercom stays off.
+     */
     fun enable(activity: AppCompatActivity, permissions: PermissionHelper) {
+        val camera = Runnable {
+            if (Config(activity).video()) {
+                permissions.require(
+                    Manifest.permission.CAMERA,
+                    R.string.toast_camera_permission_denied,
+                    true,
+                ) {}
+            }
+        }
+        val microphone = Runnable {
+            permissions.require(
+                Manifest.permission.RECORD_AUDIO,
+                R.string.toast_mic_permission_denied,
+                true,
+                camera,
+            )
+        }
+        val network = Runnable {
+            val started = Runnable {
+                start(activity)
+                microphone.run()
+            }
+            if (Build.VERSION.SDK_INT >= 37) {
+                permissions.require(
+                    Manifest.permission.ACCESS_LOCAL_NETWORK,
+                    R.string.toast_local_network_denied,
+                    false,
+                    started,
+                )
+            } else {
+                started.run()
+            }
+        }
         if (Build.VERSION.SDK_INT >= 33) {
             permissions.require(
                 Manifest.permission.POST_NOTIFICATIONS,
                 R.string.toast_notifications_denied,
                 true,
-            ) {
-                start(activity)
-            }
+                network,
+            )
         } else {
-            start(activity)
+            network.run()
         }
     }
 

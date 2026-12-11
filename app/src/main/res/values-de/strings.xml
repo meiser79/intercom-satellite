@@ -231,6 +231,7 @@
     <string name="toast_mic_start_failed">Mikrofon konnte nicht gestartet werden</string>
     <string name="toast_mic_permission_denied">Zum Sprechen bitte den Mikrofonzugriff erlauben.</string>
     <string name="toast_notifications_denied">Ohne Benachrichtigungen sind eingehende Anrufe im Hintergrund nicht sichtbar.</string>
+    <string name="toast_local_network_denied">Ohne Zugriff aufs lokale Netzwerk kann Intercom nicht starten.</string>
     <string name="toast_start_failed">Start nicht möglich: %s</string>
     <string name="toast_enable_intercom">Bitte Intercom einschalten.</string>
     <string name="toast_no_peer_ready">Kein Kiosk ist erreichbar.</string>
@@ -290,6 +291,7 @@
     <string name="notif_call_back">Zurückrufen</string>
     <string name="notif_starting">Wird gestartet …</string>
     <string name="err_key_missing">Bitte zuerst den Intercom-Schlüssel eintragen.</string>
+    <string name="err_local_network_missing">Intercom braucht Zugriff aufs lokale Netzwerk.</string>
     <string name="notif_call_active">Gespräch aktiv</string>
     <string name="notif_turn_off">Ausschalten</string>
     <string name="notif_incoming_call">Intercom-Anruf</string>

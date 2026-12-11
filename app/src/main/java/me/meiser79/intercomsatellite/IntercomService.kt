@@ -194,6 +194,13 @@ class IntercomService : Service() {
             try {
                 val config = Config(this)
                 if (config.key().isEmpty()) throw Exception(getString(R.string.err_key_missing))
+                // Android 17 keeps the kiosks out of reach without it, also after an update or a
+                // restart, which start the service without asking.
+                if (Build.VERSION.SDK_INT >= 37 &&
+                    checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) !=
+                        PackageManager.PERMISSION_GRANTED
+                )
+                    throw Exception(getString(R.string.err_local_network_missing))
                 val started = Engine(this, config) { main.post { update() } }
                 engine = started
                 started.start()
