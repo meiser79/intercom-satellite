@@ -286,6 +286,7 @@ class IntercomService : Service() {
         if (ringShown && ringing != null)
             getSystemService(NotificationManager::class.java).notify(2, ringing)
         else if (callShown(e)) foreground(ongoing(ongoingText(e!!)))
+        if (e != null) syncButtons(e)
     }
 
     private fun callShown(e: Engine?): Boolean = phoneCall && e != null && e.state != "ringing"
@@ -690,10 +691,11 @@ class IntercomService : Service() {
 
     /**
      * The play button of a headset answers a ringing call and ends a running one; the call buttons
-     * of headsets and cars reach the call through Telecom.
+     * of headsets and cars reach the call through Telecom. For a call Telecom holds, Telecom
+     * takes the play button too, and a session here would only show as media on a watch.
      */
     private fun syncButtons(e: Engine) {
-        val wanted = e.active() && e.state != "calling"
+        val wanted = e.active() && e.state != "calling" && !telecom.holding
         if (wanted && buttons == null) {
             val session = MediaSession(this, "IntercomSatellite")
             buttons = session

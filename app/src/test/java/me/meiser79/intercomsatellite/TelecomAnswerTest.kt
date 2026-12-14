@@ -11,6 +11,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import org.mockito.Mockito.clearInvocations
 import org.mockito.Mockito.mock
 import org.mockito.Mockito.verify
 import org.mockito.Mockito.`when`
@@ -83,6 +84,37 @@ class TelecomAnswerTest {
         engine.telecomMute(false)
         assertTrue(engine.sending)
         assertTrue(engine.handsFree)
+    }
+
+    @Test
+    fun movedToAWatchTheLoudspeakerGoesOff() {
+        engine.answerRemotely()
+        engine.attach("first", mock(IntercomServer.Link::class.java))
+        engine.speaker = true
+        clearInvocations(audio)
+        engine.telecomRoute("Watch")
+        assertFalse(engine.speaker)
+        verify(audio).speaker(false)
+    }
+
+    @Test
+    fun movedToAWatchPushToTalkTurnsHandsFree() {
+        engine.answer()
+        engine.attach("first", mock(IntercomServer.Link::class.java))
+        assertFalse(engine.handsFree)
+        engine.telecomRoute("Watch")
+        assertTrue(engine.handsFree)
+        assertTrue(engine.sending)
+    }
+
+    @Test
+    fun movedToAWatchAMuteThereStays() {
+        engine.answer()
+        engine.attach("first", mock(IntercomServer.Link::class.java))
+        engine.telecomMute(true)
+        engine.telecomRoute("Watch")
+        assertTrue(engine.handsFree)
+        assertFalse(engine.sending)
     }
 
     @Test

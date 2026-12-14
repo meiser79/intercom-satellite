@@ -47,6 +47,9 @@ internal class TelecomCalls(private val service: IntercomService) : AudioPipe.Ro
         /** Answered or connected in Telecom, here or on a headset, car or watch. */
         var active = false
 
+        /** Taken by Telecom, which then also handles a headset's play button. */
+        var taken = false
+
         /** Ended in Telecom, or ending. */
         var over = false
         var endpoints: List<CallEndpointCompat> = emptyList()
@@ -57,6 +60,9 @@ internal class TelecomCalls(private val service: IntercomService) : AudioPipe.Ro
 
         /** The endpoint asked for last; Telecom can report the previous call's at first. */
         var asked: String? = null
+
+        /** When the app last asked for an endpoint, to tell a move from outside from its own. */
+        var askedAt = 0L
 
         fun send(command: suspend CallControlScope.() -> Unit) {
             commands.trySend(command)
@@ -111,6 +117,10 @@ internal class TelecomCalls(private val service: IntercomService) : AudioPipe.Ro
             service.engine?.diagnostics?.error("Android call account name", e)
         }
     }
+
+    /** Whether Telecom holds the call, which then also handles a headset's play button. */
+    val holding: Boolean
+        get() = call?.taken == true
 
     /** Follows the call: a new one goes to Telecom, an answered one is set active, an ended one leaves. */
     fun sync(e: Engine) {
@@ -186,11 +196,14 @@ internal class TelecomCalls(private val service: IntercomService) : AudioPipe.Ro
                         // Another call takes over, such as one on the SIM: this one stops talking.
                         onSetInactive = { held.engine.telecomMute(true) },
                     ) {
+                        held.taken = true
                         if (call === held) service.callAdded()
                         launch { for (command in held.commands) command() }
                         launch {
                             currentCallEndpoint.collect {
+                                val before = held.endpoint
                                 held.endpoint = it
+                                movedOutside(held, before, it)
                                 reportRoute(held)
                                 // While a call made here dials, Telecom may still move it.
                                 if (!held.incoming && !held.active &&
@@ -310,7 +323,12 @@ internal class TelecomCalls(private val service: IntercomService) : AudioPipe.Ro
                 AudioPipe.SPEAKER -> listOf(CallEndpointCompat.TYPE_SPEAKER)
                 AudioPipe.HEADSET ->
                     listOf(CallEndpointCompat.TYPE_BLUETOOTH, CallEndpointCompat.TYPE_WIRED_HEADSET)
-                else -> listOf(CallEndpointCompat.TYPE_EARPIECE)
+                // Off the loudspeaker the call stays where Telecom plays it, such as on a watch
+                // that answered it, which the app does not see as a headset.
+                else ->
+                    if (held.endpoint.let { it != null && it.type != CallEndpointCompat.TYPE_SPEAKER })
+                        return
+                    else listOf(CallEndpointCompat.TYPE_EARPIECE)
             }
         val target =
             types.firstNotNullOfOrNull { type -> held.endpoints.firstOrNull { it.type == type } }
@@ -318,7 +336,23 @@ internal class TelecomCalls(private val service: IntercomService) : AudioPipe.Ro
         val id = target.identifier.toString()
         if (held.endpoint?.identifier == target.identifier && held.asked == id) return
         held.asked = id
+        held.askedAt = System.currentTimeMillis()
         held.send { requestEndpointChange(target) }
+    }
+
+    /**
+     * A call moved to a watch, the car or a headset through Android, not by the app: the
+     * loudspeaker goes off, as the app would otherwise take the call straight back, and the
+     * microphone turns hands-free.
+     */
+    private fun movedOutside(held: Held, before: CallEndpointCompat?, endpoint: CallEndpointCompat) {
+        if (!held.active || endpoint.type != CallEndpointCompat.TYPE_BLUETOOTH ||
+            before?.identifier == endpoint.identifier ||
+            held.asked == endpoint.identifier.toString() ||
+            System.currentTimeMillis() - held.askedAt < ECHO_MS
+        ) return
+        if (held.wanted == AudioPipe.SPEAKER) held.wanted = -1
+        held.engine.telecomRoute(endpoint.name.toString())
     }
 
     private fun reportRoute(held: Held) {

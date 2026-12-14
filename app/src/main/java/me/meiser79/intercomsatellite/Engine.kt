@@ -1560,6 +1560,24 @@ internal class Engine(
         }
     }
 
+    /**
+     * Moved to a watch, the car or a headset through Telecom: the loudspeaker goes off, and push
+     * to talk turns hands-free, as none of them can hold the talk button; a mute there stays.
+     */
+    @Synchronized
+    fun telecomRoute(device: String) {
+        diagnostics.event("Moved to $device through Android")
+        if (speaker) {
+            speaker = false
+            audio.speaker(false)
+        }
+        if (state == "in_call" && !handsFree && audio.microphoneAvailable) {
+            handsFree = true
+            talk(!telecomMuted)
+        }
+        changed()
+    }
+
     /** Taken on a headset, car or watch, through Telecom: as a tap on Answer, hands-free. */
     @Synchronized
     fun answerRemotely() {
