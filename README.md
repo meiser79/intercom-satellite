@@ -19,7 +19,7 @@ The kiosks in the screenshots are simulated, and the pictures are drawings.
 ## Features
 
 **Calls**
-- Call any kiosk on the network and take its calls, two-way, with push-to-talk or hands-free.
+- Call any kiosk on the network and take its calls, two-way, with push-to-talk or hands-free. While a called kiosk rings, you hear the ringback tone.
 - Incoming calls ring in the app, also when the phone is locked, and are Android calls too: a Bluetooth headset, the car or a watch shows them and can answer, mute and end them.
 - Call audio goes to a connected Bluetooth or wired headset by itself, and the headset's button answers and ends calls.
 - Kiosk calls stay out of the phone app's call log; the app keeps its own.

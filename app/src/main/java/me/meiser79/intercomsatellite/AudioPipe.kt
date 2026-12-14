@@ -122,7 +122,8 @@ internal class AudioPipe(private val context: Context, private val sink: Sink) {
             manager.mode = AudioManager.MODE_IN_COMMUNICATION
         }
         try {
-            speaker(!microphone && !headsetConnected())
+            // A call keeps the output chosen while it dialed; listening takes the loudspeaker.
+            speaker(if (microphone) speakerOn else !headsetConnected())
         } catch (ex: RuntimeException) {
             diagnostics.error("Speaker selection (optional)", ex)
         }
@@ -324,7 +325,8 @@ internal class AudioPipe(private val context: Context, private val sink: Sink) {
 
     /** Speaker when requested, otherwise a connected headset, otherwise the earpiece. */
     private fun route() {
-        if (managed) {
+        // Before the audio starts only Telecom, when it holds the call, can move it.
+        if (managed || !running && router != null) {
             router?.route(
                 when {
                     speakerOn -> SPEAKER
@@ -334,6 +336,7 @@ internal class AudioPipe(private val context: Context, private val sink: Sink) {
             )
             return
         }
+        if (!running) return
         try {
             var target = if (speakerOn) null else headset()
             if (target == null) {
@@ -395,6 +398,7 @@ internal class AudioPipe(private val context: Context, private val sink: Sink) {
         }
         focus = null
         managed = false
+        speakerOn = false
     }
 
     private fun join(t: Thread?) {

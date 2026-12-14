@@ -26,6 +26,7 @@ import org.mockito.Mockito.`when`
 class EngineCallTest {
     private lateinit var engine: Engine
     private lateinit var audio: AudioPipe
+    private lateinit var config: Config
     private lateinit var phone: IntercomServer
     private lateinit var kiosk: IntercomServer
     private val client = OkHttpClient()
@@ -36,7 +37,7 @@ class EngineCallTest {
 
     @Before
     fun setup() {
-        val config = mock(Config::class.java)
+        config = mock(Config::class.java)
         `when`(config.key()).thenReturn("shared")
         `when`(config.id()).thenReturn("phone")
         `when`(config.name()).thenReturn("Phone")
@@ -116,6 +117,40 @@ class EngineCallTest {
         val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
         while (state != engine.state && System.nanoTime() < until) Thread.sleep(20)
         assertEquals(engine.diagnostics.report(), state, engine.state)
+    }
+
+    @Test
+    fun ringbackWaitsForTheKioskToRing() {
+        engine.call(target)
+        assertFalse(engine.kioskRings)
+        assertTrue(invited.await(10, TimeUnit.SECONDS))
+        val until = System.currentTimeMillis() + 10000
+        while (!engine.kioskRings && System.currentTimeMillis() < until) Thread.sleep(10)
+        assertTrue(engine.kioskRings)
+        assertEquals("calling", engine.state)
+    }
+
+    @Test
+    fun theSpeakerChosenWhileDialingStaysWhenTheKioskAnswers() {
+        `when`(config.speakerDefault()).thenReturn(true)
+        engine.call(target)
+        assertTrue(engine.speaker)
+        engine.speaker = false
+        engine.audio.speaker(false)
+        assertTrue(invited.await(10, TimeUnit.SECONDS))
+        val id = engine.callId
+        client
+            .newCall(
+                Request.Builder()
+                    .url("http://127.0.0.1:" + phone.listeningPort + "/api/intercom/call/" + id)
+                    .header("Authorization", "Bearer " + kioskWire.token(id, "kiosk"))
+                    .post("{\"action\":\"answer\"}".toRequestBody("application/json".toMediaType()))
+                    .build()
+            )
+            .execute()
+            .close()
+        awaitState("in_call")
+        assertFalse(engine.speaker)
     }
 
     @Test

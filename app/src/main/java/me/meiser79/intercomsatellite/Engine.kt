@@ -59,6 +59,9 @@ internal class Engine(
     @Volatile var missedPeer: Peer? = null
     @Volatile var missed = 0
     @Volatile var outgoing = false
+
+    /** Whether the kiosk of an outgoing call has said it rings, for the ringback tone. */
+    @Volatile var kioskRings = false
     @Volatile var broadcast = false
     @Volatile var sending = false
     @Volatile var handsFree = false
@@ -742,8 +745,11 @@ internal class Engine(
         started = System.currentTimeMillis()
         handsFree = false
         sending = false
-        speaker = false
+        // The loudspeaker default holds from the ringback on; the call screen can change it.
+        speaker = config.speakerDefault() && !audio.headsetConnected()
+        audio.speaker(speaker)
         state = "calling"
+        kioskRings = false
         detail = ""
         val id = callId
         arm(id, 65000, msg.get(R.string.err_no_accept))
@@ -756,12 +762,22 @@ internal class Engine(
                 val status = r.optString("status")
                 diagnostics.event("Invitation answered: " + reasonForDiagnostics(status))
                 if (status != "ringing" && status != "auto") endIf(id, reason(status), false)
-                else ringingWithVideo(target, id, r.optBoolean("video"), camera)
+                else {
+                    if (status == "ringing") kioskRings(id)
+                    ringingWithVideo(target, id, r.optBoolean("video"), camera)
+                }
             } catch (e: Exception) {
                 diagnostics.error("Sending call", e)
                 endIf(id, msg.get(R.string.err_peer_unreachable), false)
             }
         }
+    }
+
+    @Synchronized
+    private fun kioskRings(id: String) {
+        if (id != callId || state != "calling") return
+        kioskRings = true
+        changed()
     }
 
     /** The kiosk rings; when both take video the caller opens the video socket. */
@@ -827,6 +843,8 @@ internal class Engine(
         broadcast = true
         since = 0
         started = System.currentTimeMillis()
+        speaker = false
+        audio.speaker(false)
         handsFree = false
         sending = false
         state = "broadcasting"
@@ -1073,6 +1091,7 @@ internal class Engine(
         handsFree = false
         sending = false
         speaker = broadcast && !audio.headsetConnected()
+        audio.speaker(speaker)
         since = 0
         started = System.currentTimeMillis()
         detail = ""
@@ -1290,7 +1309,12 @@ internal class Engine(
         this.link = l
         // Starting audio routes a call to the earpiece, unless the loudspeaker is the default or a
         // camera that went on while it rang already asked for it.
-        if (!broadcast && !answeredRemotely && config.speakerDefault() && !audio.headsetConnected())
+        if (!broadcast &&
+            !outgoing &&
+            !answeredRemotely &&
+            config.speakerDefault() &&
+            !audio.headsetConnected()
+        )
             speaker = true
         if (speaker && !broadcast) audio.speaker(true)
         timeout?.cancel(false)

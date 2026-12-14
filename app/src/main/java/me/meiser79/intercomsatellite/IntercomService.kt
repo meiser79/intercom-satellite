@@ -20,6 +20,7 @@ import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.Ringtone
 import android.media.RingtoneManager
+import android.media.ToneGenerator
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.net.wifi.WifiManager
@@ -52,6 +53,7 @@ class IntercomService : Service() {
     private var wifiLock: WifiManager.WifiLock? = null
     private lateinit var relayWatch: RelayWatch
     private var ring: Ringtone? = null
+    private var ringback: ToneGenerator? = null
 
     private var ringingId = ""
     private var ringShown = false
@@ -389,6 +391,7 @@ class IntercomService : Service() {
         relayWatch.sync(e)
         stayAwake(e.active())
         telecom.sync(e)
+        ringback(e.state == "calling" && e.kioskRings)
         val ringing = e.state == "ringing"
         if (ringing && ringingId != e.callId) {
             stopRing()
@@ -563,6 +566,23 @@ class IntercomService : Service() {
         if (e.config.androidDnd()) return getString(R.string.notif_android_dnd_active)
         if (e.config.quiet()) return getString(R.string.notif_quiet_active)
         return getString(R.string.notif_reachable)
+    }
+
+    /** The ringback tone while the called kiosk rings, until it answers or the call ends. */
+    private fun ringback(on: Boolean) {
+        if (on && ringback == null) {
+            ringback =
+                try {
+                    ToneGenerator(AudioManager.STREAM_VOICE_CALL, RINGBACK_VOLUME).apply {
+                        startTone(ToneGenerator.TONE_SUP_RINGTONE)
+                    }
+                } catch (e: RuntimeException) {
+                    null
+                }
+        } else if (!on) {
+            ringback?.release()
+            ringback = null
+        }
     }
 
     private fun stopRing() {
@@ -741,6 +761,7 @@ class IntercomService : Service() {
             engine = null
         }
         telecom.close()
+        ringback(false)
         // Without the intercom every kiosk shows offline.
         KioskWidget.refreshStatus(this, widgetStatus)
         stopRing()
@@ -764,6 +785,7 @@ class IntercomService : Service() {
         const val DISMISS = "dismiss"
         const val RELOAD = "reload"
         private const val CALL_WAKE_MAX_MS = 4 * 60 * 60 * 1000L
+        private const val RINGBACK_VOLUME = 80
 
         /** The least time between two updates of notification 1. */
         private const val NOTIFY_GAP_MS = 1_000L

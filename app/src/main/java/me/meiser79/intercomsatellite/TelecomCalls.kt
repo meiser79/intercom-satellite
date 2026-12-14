@@ -55,6 +55,9 @@ internal class TelecomCalls(private val service: IntercomService) : AudioPipe.Ro
         /** Where the app wants the audio: AudioPipe.EARPIECE, SPEAKER or HEADSET; -1 for none. */
         var wanted = -1
 
+        /** The endpoint asked for last; Telecom can report the previous call's at first. */
+        var asked: String? = null
+
         fun send(command: suspend CallControlScope.() -> Unit) {
             commands.trySend(command)
         }
@@ -152,6 +155,8 @@ internal class TelecomCalls(private val service: IntercomService) : AudioPipe.Ro
         }
         val name = e.peer?.let { e.config.display(it) } ?: service.getString(R.string.fallback_kiosk)
         val held = Held(e.callId, e, e.state == "ringing")
+        // A call made here plays where its call screen says from the start, ringback included.
+        if (!held.incoming && e.speaker) held.wanted = AudioPipe.SPEAKER
         call = held
         e.audio.router(this)
         service.phoneCall(true)
@@ -187,6 +192,13 @@ internal class TelecomCalls(private val service: IntercomService) : AudioPipe.Ro
                             currentCallEndpoint.collect {
                                 held.endpoint = it
                                 reportRoute(held)
+                                // While a call made here dials, Telecom may still move it.
+                                if (!held.incoming && !held.active &&
+                                    held.asked != it.identifier.toString()
+                                ) {
+                                    held.asked = null
+                                    applyRoute(held)
+                                }
                             }
                         }
                         launch {
@@ -290,9 +302,9 @@ internal class TelecomCalls(private val service: IntercomService) : AudioPipe.Ro
         }
     }
 
-    /** Asks Telecom for the endpoint the app wants, once the call is live there. */
+    /** Asks Telecom for the endpoint the app wants: for a call made here at once, else once taken. */
     private fun applyRoute(held: Held) {
-        if (!held.active || held.wanted < 0) return
+        if (held.incoming && !held.active || held.wanted < 0) return
         val types =
             when (held.wanted) {
                 AudioPipe.SPEAKER -> listOf(CallEndpointCompat.TYPE_SPEAKER)
@@ -303,7 +315,9 @@ internal class TelecomCalls(private val service: IntercomService) : AudioPipe.Ro
         val target =
             types.firstNotNullOfOrNull { type -> held.endpoints.firstOrNull { it.type == type } }
                 ?: return
-        if (held.endpoint?.identifier == target.identifier) return
+        val id = target.identifier.toString()
+        if (held.endpoint?.identifier == target.identifier && held.asked == id) return
+        held.asked = id
         held.send { requestEndpointChange(target) }
     }
 

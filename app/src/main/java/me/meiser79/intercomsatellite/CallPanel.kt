@@ -267,7 +267,10 @@ internal class CallPanel(
         }
         full.render(e)
         talk.visibility = if (live) View.VISIBLE else View.GONE
-        speaker.visibility = if (live) View.VISIBLE else View.GONE
+        // While a call made here rings, the loudspeaker can already be chosen.
+        val dialing = e.state == "calling" && !e.broadcast
+        speaker.visibility = if (live || dialing) View.VISIBLE else View.GONE
+        if (dialing) speaker.isChecked = e.speaker
         pushToTalk.visibility = if (live) View.VISIBLE else View.GONE
         controls.isVisible = camera.isVisible || speaker.isVisible
         hint.visibility = if (live) View.VISIBLE else View.GONE
