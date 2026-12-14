@@ -1555,9 +1555,11 @@ internal class Engine(
     @Synchronized
     fun telecomMute(muted: Boolean) {
         telecomMuted = muted
+        diagnostics.event((if (muted) "Muted" else "Unmuted") + " through Android, state " + state)
         if (state != "in_call") return
+        // Muted from outside, hands-free stays on and shows the microphone muted; unmuted, the
+        // microphone opens hands-free, as a watch or the car cannot hold a talk button.
         if (muted && sending) {
-            handsFree = false
             talk(false)
         } else if (!muted && !sending && audio.microphoneAvailable) {
             handsFree = true

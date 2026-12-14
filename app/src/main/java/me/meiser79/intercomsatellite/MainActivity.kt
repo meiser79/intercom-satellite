@@ -352,6 +352,10 @@ internal class MainActivity : AppCompatActivity(), CallPanel.Host, KioskDialogs.
             .append(e.broadcast)
             .append(e.announcementTitle)
             .append(e.audio.microphoneAvailable)
+            // Also changed by a watch, the car or a headset, not only by the call screen's buttons.
+            .append(e.sending)
+            .append(e.handsFree)
+            .append(e.speaker)
             .append(e.peerVideo)
             .append(e.cameraOn)
             .append(e.farCamera)

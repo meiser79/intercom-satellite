@@ -80,7 +80,8 @@ class TelecomAnswerTest {
         engine.attach("first", mock(IntercomServer.Link::class.java))
         engine.telecomMute(true)
         assertFalse(engine.sending)
-        assertFalse(engine.handsFree)
+        // Muted, not push-to-talk.
+        assertTrue(engine.handsFree)
         engine.telecomMute(false)
         assertTrue(engine.sending)
         assertTrue(engine.handsFree)

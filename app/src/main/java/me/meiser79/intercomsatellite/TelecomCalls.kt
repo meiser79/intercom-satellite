@@ -3,6 +3,7 @@ package me.meiser79.intercomsatellite
 import android.Manifest
 import android.content.pm.PackageManager
 import android.graphics.drawable.Icon
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -19,8 +20,6 @@ import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 
 /**
@@ -57,6 +56,12 @@ internal class TelecomCalls(private val service: IntercomService) : AudioPipe.Ro
 
         /** Where the app wants the audio: AudioPipe.EARPIECE, SPEAKER or HEADSET; -1 for none. */
         var wanted = -1
+
+        /** Whether the call is muted in Telecom, as last told or set. */
+        var muted = false
+
+        /** When the app last muted or unmuted the call, to tell Telecom's late echo of it. */
+        var mutedAt = 0L
 
         /** The endpoint asked for last; Telecom can report the previous call's at first. */
         var asked: String? = null
@@ -132,6 +137,7 @@ internal class TelecomCalls(private val service: IntercomService) : AudioPipe.Ro
             (e.state == "ringing" || e.state == "calling")
         ) begin(e)
         val held = call ?: return
+        syncMute(held, e)
         if (held.active || held.over) return
         val connected =
             if (held.incoming) e.state == "connecting" || e.state == "in_call"
@@ -142,6 +148,27 @@ internal class TelecomCalls(private val service: IntercomService) : AudioPipe.Ro
         held.send {
             if (held.incoming) answer(type) else setActive()
             applyRoute(held)
+        }
+    }
+
+    /**
+     * Tells Telecom, and with it a watch, the car or a headset, whether the microphone is closed.
+     * Telecom mutes through the phone's microphone mute, which the app sets the same way.
+     */
+    private fun syncMute(held: Held, e: Engine) {
+        if (!held.active || held.over || e.state != "in_call") return
+        val muted = !e.sending
+        if (muted == held.muted) return
+        mute(held, muted)
+    }
+
+    private fun mute(held: Held, muted: Boolean) {
+        held.muted = muted
+        held.mutedAt = System.currentTimeMillis()
+        try {
+            service.getSystemService(AudioManager::class.java).isMicrophoneMute = muted
+        } catch (x: Exception) {
+            held.engine.diagnostics.error("Microphone mute (optional)", x)
         }
     }
 
@@ -221,8 +248,15 @@ internal class TelecomCalls(private val service: IntercomService) : AudioPipe.Ro
                             }
                         }
                         launch {
-                            isMuted.drop(1).distinctUntilChanged().collect {
-                                held.engine.telecomMute(it)
+                            // Telecom tells changes only, with no first state; a call starts
+                            // unmuted, so the first mute on a watch or in the car counts too.
+                            isMuted.collect {
+                                val echo =
+                                    System.currentTimeMillis() - held.mutedAt < ECHO_MS
+                                if (it != held.muted && !echo) {
+                                    held.muted = it
+                                    held.engine.telecomMute(it)
+                                }
                             }
                         }
                     }
@@ -271,6 +305,8 @@ internal class TelecomCalls(private val service: IntercomService) : AudioPipe.Ro
 
     private fun end(held: Held, cause: Int) {
         call = null
+        // The phone's microphone is not left muted after the call.
+        if (held.muted) mute(held, false)
         held.engine.audio.router(null)
         service.phoneCall(false)
         if (held.over) {
@@ -362,6 +398,9 @@ internal class TelecomCalls(private val service: IntercomService) : AudioPipe.Ro
     private companion object {
         /** How long ending a call in Telecom may take before it is let go. */
         const val END_MS = 6_000L
+
+        /** How long a mute report from Telecom after the app's own change counts as its echo. */
+        const val ECHO_MS = 1_500L
 
         /** How Core-Telecom marks its account. */
         const val CORE_TELECOM_ACCOUNT = "isCoreTelecomAccount"
