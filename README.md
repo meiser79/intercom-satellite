@@ -75,7 +75,7 @@ The kiosks in the screenshots are simulated, and the pictures are drawings.
 3. In the app, open **Settings** and enter the same key.
 4. Once the intercom runs, the app asks for background reception and to show calls on the lock screen. Anything you skip stays in Settings.
 
-The full guide is in [docs/Setup.md](docs/Setup.md), calls away from home included.
+The full guide is in [docs/Setup.md](docs/Setup.md), calls away from home included. Where calls play, on the loudspeaker, a headset or a watch, and how muting is shared, is in [docs/Audio.md](docs/Audio.md).
 
 ## Building
 
