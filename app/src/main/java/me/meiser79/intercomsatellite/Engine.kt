@@ -366,7 +366,12 @@ internal class Engine(
         // on mobile data just before the Wi-Fi took over.
         val now = System.currentTimeMillis()
         val direct = local && now - askedDirect >= DIRECT_EVERY_MS
-        if (direct) askedDirect = now
+        if (direct) {
+            askedDirect = now
+            // A kiosk dropped as unreachable, e.g. while it restarted, comes back without a new
+            // announcement, which Android would not report again; asking for it brings it back.
+            discovery?.again()
+        }
         for (p in peers.values) {
             if (p.viaRelay) {
                 if (relayed) io.execute { probe(p) }

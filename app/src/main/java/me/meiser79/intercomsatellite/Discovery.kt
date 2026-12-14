@@ -5,7 +5,10 @@ import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import java.net.Inet4Address
 import java.net.NetworkInterface
+import android.os.Build
 import java.util.ArrayDeque
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.TimeUnit
 
 internal class Discovery(c: Context, private val engine: Engine) {
     private val nsd = c.getSystemService(Context.NSD_SERVICE) as NsdManager
@@ -16,7 +19,8 @@ internal class Discovery(c: Context, private val engine: Engine) {
 
     /** Services seen on the network, by name, resolved again now and then. */
     private val known = HashMap<String, NsdServiceInfo>()
-    private var resolving = false
+    /** The resolve under way; null when none is. */
+    private var resolving: NsdManager.ResolveListener? = null
     @Volatile private var stopped = false
 
     fun start() {
@@ -61,7 +65,9 @@ internal class Discovery(c: Context, private val engine: Engine) {
                 }
 
                 override fun onServiceFound(i: NsdServiceInfo) {
-                    if (i.serviceName == own) return
+                    // Android renames this phone's service to "<name> (2)" when the name seems
+                    // taken, such as by its own earlier announcement after a network change.
+                    if (i.serviceName == own || i.serviceName.startsWith("$own (")) return
                     synchronized(this@Discovery) { known[i.serviceName] = i }
                     enqueue(i)
                 }
@@ -110,39 +116,63 @@ internal class Discovery(c: Context, private val engine: Engine) {
         next()
     }
 
+    /**
+     * Resolves the next service in the queue, one at a time. A resolve that never answers, e.g. on
+     * a network that went away, is given up after a while, as it would hold up all others.
+     */
     @Synchronized
     fun next() {
-        if (stopped || resolving || queue.isEmpty()) return
-        resolving = true
-        @Suppress("DEPRECATION") // its successor needs Android 14
-        nsd.resolveService(
-            queue.remove(),
+        if (stopped || resolving != null || queue.isEmpty()) return
+        val listener =
             object : NsdManager.ResolveListener {
                 override fun onResolveFailed(i: NsdServiceInfo?, e: Int) {
-                    done()
+                    done(this)
                 }
 
                 override fun onServiceResolved(i: NsdServiceInfo) {
+                    if (!done(this)) return
                     @Suppress("DEPRECATION") val host = i.host
-                    if (!stopped && i.serviceName.startsWith("intercom-gw-")) {
+                    if (stopped) return
+                    if (i.serviceName.startsWith("intercom-gw-")) {
                         engine.gatewayFound(attr(i, "slug"))
-                    } else if (!stopped && host != null) {
+                    } else if (host != null) {
                         val p = Peer(host.hostAddress!!, i.port, "1" == attr(i, "tls"))
                         p.id = attr(i, "id")
                         p.name = attr(i, "name")
                         engine.found(p)
                     }
-                    done()
                 }
+            }
+        resolving = listener
+        @Suppress("DEPRECATION") // its successor needs Android 14
+        nsd.resolveService(queue.remove(), listener)
+        try {
+            engine.timer.schedule(
+                {
+                    if (done(listener) && Build.VERSION.SDK_INT >= 34)
+                        try {
+                            nsd.stopServiceResolution(listener)
+                        } catch (ignored: Exception) {
+                        }
+                },
+                RESOLVE_TIMEOUT_MS,
+                TimeUnit.MILLISECONDS,
+            )
+        } catch (ignored: RejectedExecutionException) {
+        }
+    }
 
-                fun done() {
-                    synchronized(this@Discovery) {
-                        resolving = false
-                        next()
-                    }
-                }
-            },
-        )
+    /**
+     * Ends the given resolve and starts the next one.
+     *
+     * @return whether it was still the one under way, rather than given up or ended before
+     */
+    @Synchronized
+    private fun done(listener: NsdManager.ResolveListener): Boolean {
+        if (resolving !== listener) return false
+        resolving = null
+        next()
+        return true
     }
 
     private fun attr(i: NsdServiceInfo, k: String): String =
@@ -165,6 +195,9 @@ internal class Discovery(c: Context, private val engine: Engine) {
     }
 
     companion object {
+        /** How long a resolve may take; a kiosk on the same network answers within a second. */
+        const val RESOLVE_TIMEOUT_MS = 10000L
+
         /**
          * The phone's address on the local network: Wi-Fi or Ethernet first, otherwise a VPN that
          * may lead home. Mobile data alone has none, since kiosks cannot reach it.
