@@ -33,15 +33,21 @@ class Peer(
     /** Reached through the gateway's relay rather than directly on the network. */
     var viaRelay = false
 
+    /**
+     * Where the sources say the kiosk answers directly: found by mDNS, added by hand, or its
+     * address at home as the gateway names it. Null when none does.
+     */
+    var direct: Endpoint? = null
+
+    /** Where it answers through the relay's tunnel; null when the gateway does not name it. */
+    var relayed: Endpoint? = null
+
     /** Whether the kiosk takes video calls. */
     var video = false
 
     /** Whether the kiosk takes a call back after the phone's network changed (resume). */
     var resume = false
     var checked = 0L
-
-    /** When it last answered, or was found; found devices that stop answering are dropped. */
-    var seen = 0L
 
     fun base(admin: Boolean): String =
         (if (if (admin) adminTls else tls) "https://" else "http://") +
@@ -50,6 +56,17 @@ class Peer(
             (if (admin) adminPort else port)
 
     fun addressKey(): String = "$host:$adminPort"
+
+    /** The path the kiosk is reached on now. */
+    fun path(): Endpoint = Endpoint(host, adminPort, adminTls, viaRelay)
+
+    /** Reaches the kiosk on [e] from now on. */
+    fun use(e: Endpoint) {
+        host = e.host
+        adminPort = e.port
+        adminTls = e.tls
+        viaRelay = e.relay
+    }
 
     fun json(): JSONObject =
         Wire.obj(

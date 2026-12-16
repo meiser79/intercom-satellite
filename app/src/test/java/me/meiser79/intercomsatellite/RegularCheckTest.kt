@@ -23,6 +23,7 @@ class RegularCheckTest {
         `when`(config.id()).thenReturn("phone")
         engine = Engine(null, TestMessages(), config, {}, mock(AudioPipe::class.java))
         engine.running = true
+        engine.localNetwork = { false }
     }
 
     @After
@@ -33,30 +34,39 @@ class RegularCheckTest {
     }
 
     private fun peer(host: String, viaRelay: Boolean, ready: Boolean): Peer {
-        val p = Peer(host, 1, false)
-        p.viaRelay = viaRelay
+        val at = Endpoint(host, 1, false)
+        if (viaRelay) engine.kiosks.relayList(listOf(Sighting(host, host, at)))
+        else engine.kiosks.found("ks-$host", Sighting(host, host, at), System.currentTimeMillis())
+        // Before the tunnel is up, so the check of a new kiosk does not count here.
+        engine.reconcile()
+        if (viaRelay) {
+            val r = mock(RelayClient::class.java)
+            `when`(r.state()).thenReturn(RelayClient.State.CONNECTED)
+            engine.relay = r
+        }
+        val p = engine.peers[host]!!
+        assertEquals(viaRelay, p.viaRelay)
         p.ready = ready
         p.status = if (ready) Peer.Status.READY else Peer.Status.CHECKING
-        engine.peers[p.addressKey()] = p
         return p
     }
 
     @Test
     fun kiosksBehindTheRelayAreCheckedOnlyOnScreen() {
         val relayed = peer("10.0.0.5", true, true)
-        engine.tick(true)
+        engine.tick(false)
         assertFalse(checked(relayed))
         assertTrue(relayed.ready)
 
         engine.setVisible(true)
         assertTrue("coming on screen checks them at once", checked(relayed))
         relayed.checked = 0
-        engine.tick(true)
+        engine.tick(false)
         assertTrue(checked(relayed))
 
         engine.setVisible(false)
         relayed.checked = 0
-        engine.tick(true)
+        engine.tick(false)
         assertFalse(checked(relayed))
     }
 

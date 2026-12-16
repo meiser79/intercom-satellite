@@ -62,6 +62,7 @@ internal class Discovery(c: Context, private val engine: Engine) {
 
                 override fun onServiceLost(i: NsdServiceInfo) {
                     synchronized(this@Discovery) { known.remove(i.serviceName) }
+                    if (!stopped) engine.lost(i.serviceName)
                 }
 
                 override fun onServiceFound(i: NsdServiceInfo) {
@@ -139,7 +140,7 @@ internal class Discovery(c: Context, private val engine: Engine) {
                         val p = Peer(host.hostAddress!!, i.port, "1" == attr(i, "tls"))
                         p.id = attr(i, "id")
                         p.name = attr(i, "name")
-                        engine.found(p)
+                        engine.found(i.serviceName, p)
                     }
                 }
             }

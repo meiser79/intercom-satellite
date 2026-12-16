@@ -6,6 +6,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
@@ -13,7 +14,10 @@ import org.junit.Test
 import org.mockito.Mockito.mock
 import org.mockito.Mockito.`when`
 
-/** Found devices that moved or went away leave the list; devices added by hand stay. */
+/**
+ * A check never takes a kiosk out of the list: an address mDNS found that stays silent leaves only
+ * that source, and the kiosk leaves the list when no other source names it.
+ */
 class PeerCleanupTest {
     private lateinit var engine: Engine
     private lateinit var kiosk: IntercomServer
@@ -26,6 +30,7 @@ class PeerCleanupTest {
         `when`(config.id()).thenReturn("phone")
         engine = Engine(null, TestMessages(), config, {}, mock(AudioPipe::class.java))
         engine.running = true
+        engine.localNetwork = { true }
         kiosk =
             IntercomServer(
                 0,
@@ -62,40 +67,51 @@ class PeerCleanupTest {
         engine.timer.shutdownNow()
     }
 
-    private fun peer(port: Int, id: String, manual: Boolean, seen: Long): Peer {
+    private fun peer(port: Int, id: String): Peer {
         val p = Peer("127.0.0.1", port, false)
         p.id = id
-        p.manual = manual
-        p.seen = seen
         engine.peers[p.addressKey()] = p
         return p
     }
 
-    @Test
-    fun aDeviceAtANewAddressReplacesItsOldEntry() {
-        val now = System.currentTimeMillis()
-        val old = peer(closedPort, "kiosk", false, now)
-        val added = peer(closedPort + 1, "kiosk", true, 0)
-        val current = peer(kiosk.listeningPort, "", false, now)
-        engine.probe(current)
-        assertTrue(current.ready)
-        assertFalse(engine.peers.containsKey(old.addressKey()))
-        assertTrue(engine.peers.containsKey(added.addressKey()))
+    /** Found by mDNS long ago, as if Android still listed it; the time it was seen is 0. */
+    private fun found(port: Int, id: String): Peer {
+        engine.kiosks.found("ks-$id", Sighting(id, id, Endpoint("127.0.0.1", port, false)), 0)
+        engine.reconcile()
+        return engine.peers[id]!!
     }
 
     @Test
-    fun aFoundDeviceThatStopsAnsweringIsDropped() {
-        val now = System.currentTimeMillis()
-        val gone = peer(closedPort, "kiosk", false, now - Engine.STALE_MS - 1000)
-        val recent = peer(closedPort + 1, "door", false, now)
-        val added = peer(closedPort + 2, "garden", true, 0)
-        engine.probe(gone)
-        engine.probe(recent)
-        engine.probe(added)
-        assertFalse(engine.peers.containsKey(gone.addressKey()))
-        assertEquals(Peer.Status.UNREACHABLE, recent.status)
-        assertTrue(engine.peers.containsKey(recent.addressKey()))
-        assertTrue(engine.peers.containsKey(added.addressKey()))
+    fun aFoundKioskThatStopsAnsweringLeavesTheList() {
+        val gone = found(closedPort, "kiosk")
+        engine.check(gone, true, false, true)
+        assertFalse(engine.peers.containsKey("kiosk"))
+    }
+
+    @Test
+    fun aFoundKioskTheRelayNamesStaysWhenItStopsAnswering() {
+        engine.kiosks.relayList(listOf(Sighting("kiosk", "Kitchen", Endpoint("127.0.0.1", closedPort, false))))
+        val p = found(closedPort, "kiosk")
+        engine.check(p, true, false, true)
+        assertSame(p, engine.peers["kiosk"])
+        assertEquals(Peer.Status.UNREACHABLE, p.status)
+    }
+
+    @Test
+    fun anotherDeviceAtTheAddressIsNotTheKiosk() {
+        val p = found(kiosk.listeningPort, "door")
+        engine.check(p, true, false, true)
+        assertEquals("door", p.id)
+        assertFalse(p.ready)
+        assertEquals(Peer.Status.UNREACHABLE, p.status)
+    }
+
+    @Test
+    fun aFoundKioskThatAnswersIsReady() {
+        val p = found(kiosk.listeningPort, "kiosk")
+        engine.check(p, true, false, true)
+        assertTrue(p.ready)
+        assertEquals("Kitchen", p.name)
     }
 
     /**
@@ -104,7 +120,7 @@ class PeerCleanupTest {
      */
     @Test
     fun aKioskAskedTooOftenIsAskedAgain() {
-        val p = peer(kiosk.listeningPort, "", false, System.currentTimeMillis())
+        val p = peer(kiosk.listeningPort, "")
         engine.probe(p)
         assertTrue(p.ready)
         p.checked = 0

@@ -32,6 +32,7 @@ class RelayHomeTest {
         `when`(config.id()).thenReturn("phone")
         engine = Engine(null, TestMessages(), config, {}, mock(AudioPipe::class.java))
         engine.running = true
+        engine.localNetwork = { false }
         kiosk =
             IntercomServer(
                 0,
@@ -68,26 +69,29 @@ class RelayHomeTest {
         engine.timer.shutdownNow()
     }
 
+    /** A kiosk only the relay names, reached through it. */
     private fun relayed(port: Int, id: String): Peer {
-        val p = Peer("127.0.0.1", port, false)
-        p.id = id
-        p.name = "Kitchen"
-        p.viaRelay = true
+        engine.kiosks.relayList(listOf(Sighting(id, "Kitchen", Endpoint("127.0.0.1", port, false))))
+        engine.reconcile()
+        val p = engine.peers[id]!!
+        assertTrue(p.viaRelay)
         p.ready = true
         p.status = Peer.Status.READY
-        p.seen = System.currentTimeMillis()
-        engine.peers[p.addressKey()] = p
         return p
+    }
+
+    private fun checkDirect(p: Peer) {
+        engine.check(p, true, false, true)
     }
 
     @Test
     fun aRelayedKioskThatAnswersDirectlyBecomesDirect() {
         val p = relayed(kiosk.listeningPort, "kiosk")
-        engine.checkDirect(p)
+        checkDirect(p)
         assertFalse(p.viaRelay)
         assertEquals(Peer.Status.READY, p.status)
         assertTrue(p.ready)
-        assertSame(p, engine.peers[p.addressKey()])
+        assertSame(p, engine.peers["kiosk"])
     }
 
     /** Home without a change of network: the regular check finds the kiosk directly. */
@@ -107,8 +111,16 @@ class RelayHomeTest {
     /** The keepalive alarm asks the kiosks from the relay directly before its keepalive. */
     @Test
     fun theKeepaliveAlarmAsksRelayedKiosksDirectly() {
-        val p = relayed(kiosk.listeningPort, "kiosk")
-        val gone = relayed(closedPort, "other")
+        engine.kiosks.relayList(
+            listOf(
+                Sighting("kiosk", "Kitchen", Endpoint("127.0.0.1", kiosk.listeningPort, false)),
+                Sighting("other", "Hall", Endpoint("127.0.0.1", closedPort, false)),
+            )
+        )
+        engine.reconcile()
+        val p = engine.peers["kiosk"]!!
+        val gone = engine.peers["other"]!!
+        assertTrue(p.viaRelay && gone.viaRelay)
         engine.checkRelayedDirect(false)
         assertTrue("not asked without a local network", p.viaRelay)
         engine.checkRelayedDirect(true)
@@ -121,10 +133,10 @@ class RelayHomeTest {
     fun theRelayPausesAfterTheCallNotDuringIt() {
         val r = mock(RelayClient::class.java)
         `when`(r.state()).thenReturn(RelayClient.State.CONNECTED)
+        val p = relayed(kiosk.listeningPort, "kiosk")
         engine.relay = r
         engine.state = "in_call"
-        val p = relayed(kiosk.listeningPort, "kiosk")
-        engine.checkDirect(p)
+        checkDirect(p)
         assertFalse(p.viaRelay)
         verify(r, never()).setPaused(true)
 
@@ -150,29 +162,54 @@ class RelayHomeTest {
     @Test
     fun aRelayedKioskThatDoesNotAnswerStaysRelayed() {
         val p = relayed(closedPort, "kiosk")
-        engine.checkDirect(p)
+        checkDirect(p)
         assertTrue(p.viaRelay)
-        assertTrue(p.ready)
+        assertTrue("its path through the relay was not asked", p.ready)
     }
 
     @Test
     fun anotherDeviceAtTheAddressDoesNotTakeItsPlace() {
         val p = relayed(kiosk.listeningPort, "other")
-        engine.checkDirect(p)
+        checkDirect(p)
         assertTrue(p.viaRelay)
     }
 
+    /** Found by mDNS, it keeps what the list showed until its direct check settles. */
     @Test
     fun foundOnTheNetworkKeepsWhatTheListShowed() {
         val p = relayed(kiosk.listeningPort, "kiosk")
-        p.video = true
+        engine.localNetwork = { true }
         val found = Peer("127.0.0.1", kiosk.listeningPort, false)
         found.id = "kiosk"
-        engine.found(found)
-        val now = engine.peers[p.addressKey()]!!
-        assertFalse(now.viaRelay)
-        assertTrue(now.ready)
-        assertEquals(Peer.Status.READY, now.status)
-        assertTrue(now.video)
+        engine.found("ks-kiosk", found)
+        assertSame(p, engine.peers["kiosk"])
+        assertEquals(1, engine.peers.size)
+        assertTrue(p.ready)
+        val deadline = System.currentTimeMillis() + 5_000
+        while (p.viaRelay && System.currentTimeMillis() < deadline) Thread.sleep(20)
+        assertFalse(p.viaRelay)
+        assertTrue(p.ready)
+        assertEquals(Peer.Status.READY, p.status)
+    }
+
+    /**
+     * Started at home, the relay paused before the gateway named any kiosk: leaving the Wi-Fi takes
+     * the kiosks mDNS found out of the list, and with none left to turn unreachable the relay must
+     * still come back.
+     */
+    @Test
+    fun leavingTheWifiWithAnEmptyListResumesTheRelay() {
+        engine.kiosks.found("ks-kiosk", Sighting("kiosk", "Kitchen", Endpoint("192.0.2.1", 2324, false)), 0)
+        engine.reconcile()
+        val p = engine.peers["kiosk"]!!
+        p.ready = true
+        p.status = Peer.Status.READY
+        val r = mock(RelayClient::class.java)
+        `when`(r.state()).thenReturn(RelayClient.State.PAUSED)
+        engine.relay = r
+        engine.lost("ks-kiosk")
+        assertTrue(engine.peers.isEmpty())
+        engine.tick(false)
+        verify(r).setPaused(false)
     }
 }

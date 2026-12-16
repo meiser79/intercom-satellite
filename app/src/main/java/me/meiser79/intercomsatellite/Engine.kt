@@ -45,7 +45,11 @@ internal class Engine(
     val appVersion: String = AppInfo.versionName(context)
     val wire = Wire(config.key())
     val tls = Tls(config)
+    /** The kiosks in the list, by id, or by address while one has not said its id. */
     val peers = ConcurrentHashMap<String, Peer>()
+
+    /** The sources [peers] is computed from. */
+    val kiosks = KioskList { config.id() }
     val io: ExecutorService = Executors.newFixedThreadPool(4)
     val timer: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor()
     val diagnostics = CallDiagnostics()
@@ -193,10 +197,9 @@ internal class Engine(
             val saved = JSONArray(config.prefs.getString("peers", "[]"))
             for (i in 0 until saved.length()) {
                 val j = saved.getJSONObject(i)
-                val peer = Peer(j.getString("host"), j.getInt("port"), j.optBoolean("tls"))
-                peer.manual = true
-                peers[peer.addressKey()] = peer
+                kiosks.addManual(Endpoint(j.getString("host"), j.getInt("port"), j.optBoolean("tls")))
             }
+            reconcile()
             discovery = Discovery(context!!, this).also { it.start() }
             startRelay()
             timer.scheduleWithFixedDelay(
@@ -268,7 +271,9 @@ internal class Engine(
             at = relay?.sourceOf(port) ?: ""
             if (at.isEmpty()) return ""
         }
-        for (p in peers.values) if (at == p.host && p.id.isNotEmpty()) return p.id
+        for (p in peers.values)
+            if (p.id.isNotEmpty() && (at == p.host || at == p.direct?.host || at == p.relayed?.host))
+                return p.id
         return ""
     }
 
@@ -289,24 +294,18 @@ internal class Engine(
         )
     }
 
-    fun found(p: Peer) {
-        if (config.id() == p.id) return
-        p.seen = System.currentTimeMillis()
-        // Found on the network: reached directly from now on, not through the relay. It keeps what
-        // the list showed until its check settles, rather than flashing "checking"; mDNS answers
-        // only on the same network, so it counts as home at once, and if the check fails after
-        // all, the relay comes back.
-        peers.compute(p.addressKey()) { _, old ->
-            if (old != null && !old.viaRelay) return@compute old
-            if (old != null) {
-                p.status = old.status
-                p.ready = old.ready
-                p.video = old.video
-                p.version = old.version
-            }
-            p
-        }
-        io.execute { probe(peers[p.addressKey()]) }
+    /** mDNS resolved a kiosk's service; it is asked at once, directly. */
+    fun found(service: String, p: Peer) {
+        val at = Endpoint(p.host, p.port, p.tls)
+        kiosks.found(service, Sighting(p.id, p.name, at), System.currentTimeMillis())
+        reconcile()
+        peers.values.firstOrNull { it.direct == at }?.let { k -> io.execute { check(k, true, false) } }
+    }
+
+    /** Android no longer sees a kiosk's service on the network. */
+    fun lost(service: String) {
+        kiosks.lost(service)
+        reconcile()
     }
 
     fun add(address: String) {
@@ -319,25 +318,40 @@ internal class Engine(
         ) throw Exception(msg.get(R.string.error_address_invalid))
         var port = url.port
         if (port == 80 || port == 443) port = 2324
-        val p = Peer(url.host, port, url.isHttps)
-        p.manual = true
-        peers[p.addressKey()] = p
+        kiosks.addManual(Endpoint(url.host, port, url.isHttps))
         savePeers()
-        io.execute { probe(p) }
+        reconcile()
     }
 
     fun remove(p: Peer) {
-        peers.remove(p.addressKey())
+        kiosks.removeManual(p)
         savePeers()
-        changed()
+        reconcile()
     }
 
     fun savePeers() {
         val a = JSONArray()
-        for (p in peers.values)
-            if (p.manual) a.put(Wire.obj("host", p.host, "port", p.adminPort, "tls", p.adminTls))
+        for (e in kiosks.manualList()) a.put(Wire.obj("host", e.host, "port", e.port, "tls", e.tls))
         config.prefs.edit { putString("peers", a.toString()) }
     }
+
+    /**
+     * Brings the list in line with its sources; new kiosks are checked. The only place that adds
+     * kiosks to the list or takes them out.
+     */
+    fun reconcile() {
+        val before = shown()
+        val added = kiosks.reconcile(peers)
+        val count = kiosks.relayCount()
+        val moved = count != relayKiosks || shown() != before
+        relayKiosks = count
+        for (p in added) io.execute { probe(p) }
+        if (moved) changed()
+    }
+
+    /** What the list shows of where its kiosks are, to tell whether reconciling changed it. */
+    private fun shown(): String =
+        peers.entries.sortedBy { it.key }.joinToString { (k, p) -> "$k=${p.host}${p.viaRelay}" }
 
     fun refresh() {
         if (!running) return
@@ -357,39 +371,49 @@ internal class Engine(
         tick(local, visible)
     }
 
-    /** @param relayed whether the kiosks reached through the relay are checked too */
-    private fun tick(local: Boolean, relayed: Boolean) {
+    /**
+     * @param visible whether the kiosks reached through the relay are checked too
+     * @param tunnel whether the relay may be tried at all; not right after a change of network,
+     *   whose tunnel is most likely gone with it
+     */
+    private fun tick(local: Boolean, visible: Boolean, tunnel: Boolean = true) {
         if (!running) return
+        reconcile()
         var gone = false
         // On a local network the kiosks from the relay are asked directly now and then too: the
         // phone may be home without a change of network telling it, e.g. when the tunnel came up
         // on mobile data just before the Wi-Fi took over.
         val now = System.currentTimeMillis()
-        val direct = local && now - askedDirect >= DIRECT_EVERY_MS
-        if (direct) {
+        val due = local && now - askedDirect >= DIRECT_EVERY_MS
+        if (due) {
             askedDirect = now
             // A kiosk dropped as unreachable, e.g. while it restarted, comes back without a new
             // announcement, which Android would not report again; asking for it brings it back.
             discovery?.again()
         }
+        val up = tunnel && relayUp()
         for (p in peers.values) {
-            if (p.viaRelay) {
-                if (relayed) io.execute { probe(p) }
-                if (direct) io.execute { checkDirect(p) }
-            } else if (local) {
-                io.execute { probe(p) }
-            } else if (p.ready || p.status != Peer.Status.UNREACHABLE) {
+            val direct = local && p.direct != null && (!p.viaRelay || due)
+            // Through the tunnel: a kiosk reached there while on screen, and one reached directly
+            // so far when it does not answer there.
+            val relayed = up && p.relayed != null && (visible || !p.viaRelay)
+            if (!local && !p.viaRelay && (p.ready || p.status != Peer.Status.UNREACHABLE)) {
                 // Not under the peer's lock: a check still running holds it, and this runs on the
                 // timer that also ends calls.
                 p.ready = false
                 p.status = Peer.Status.UNREACHABLE
                 gone = true
             }
+            // A kiosk reached through the relay is asked directly on its own, as asking through the
+            // relay first would answer and end the check.
+            if (p.viaRelay && direct) io.execute { check(p, true, false) }
+            else if (direct || relayed) io.execute { check(p, direct, relayed) }
         }
-        if (gone) {
-            updateRelayMode()
-            changed()
-        }
+        // A paused relay comes back too when no kiosk is left to turn unreachable: started at
+        // home, it paused before the gateway named any, and leaving the Wi-Fi took the kiosks
+        // mDNS found out of the list.
+        if (gone || relay?.state() == RelayClient.State.PAUSED) updateRelayMode()
+        if (gone) changed()
     }
 
     /**
@@ -429,11 +453,10 @@ internal class Engine(
                 )
             timer.execute {
                 val local = Discovery.localIp().isNotEmpty()
-                val d = discovery
-                if (d != null && local) d.again()
-                // Not through the old tunnel, which is most likely gone with the network.
-                tick(local, false)
-                if (local) for (p in peers.values) if (p.viaRelay) io.execute { checkDirect(p) }
+                // The kiosks from the relay are asked directly too, but not through the old tunnel,
+                // which is most likely gone with the network.
+                askedDirect = 0
+                tick(local, false, false)
             }
         } catch (stopped: RejectedExecutionException) {
         }
@@ -452,7 +475,7 @@ internal class Engine(
     fun checkRelayedDirect(local: Boolean) {
         if (!running || !local) return
         askedDirect = System.currentTimeMillis()
-        for (p in peers.values) if (p.viaRelay) checkDirect(p)
+        for (p in peers.values) if (p.viaRelay && p.direct != null) check(p, true, false, true)
     }
 
     @Volatile private var askedDirect = 0L
@@ -489,28 +512,6 @@ internal class Engine(
 
     @Volatile private var reconnectLater: ScheduledFuture<*>? = null
 
-    /**
-     * Asks a kiosk reached through the relay directly at its address; when it answers, it stays in
-     * the list as it was, now reached directly, and the relay pauses. That answer counts as its
-     * check: kiosks answer one identity request a second from an address, and a check right after
-     * would be refused.
-     */
-    fun checkDirect(p: Peer) {
-        val direct = Peer(p.host, p.adminPort, p.adminTls)
-        try {
-            val id = get(direct, true, "/api/intercom/identity").optString("id")
-            if (!p.viaRelay || p.id.isEmpty() || p.id != id) return
-        } catch (e: Exception) {
-            return
-        }
-        Log.i("IntercomRelay", "relay: " + p.name + " answers directly, pausing")
-        p.viaRelay = false
-        p.seen = System.currentTimeMillis()
-        p.checked = p.seen
-        updateRelayMode()
-        changed()
-    }
-
     /** The app's window came on screen or went away; on screen, every kiosk is checked now. */
     fun setVisible(on: Boolean) {
         visible = on
@@ -520,73 +521,79 @@ internal class Engine(
     /** A kiosk asked too often answers 429: it is there, the check comes again shortly. */
     class Busy : Exception("HTTP 429")
 
+    /** Whether the relay's tunnel is up, so kiosks can be reached through it. */
+    private fun relayUp(): Boolean = relay?.state() == RelayClient.State.CONNECTED
+
+    /** Checks a kiosk on every path there is now: directly on a local network, and the relay. */
     fun probe(p: Peer?) {
-        probe(p, false)
+        check(p, localNetwork(), relayUp())
     }
 
-    private fun probe(p: Peer?, again: Boolean) {
+    /**
+     * Checks a kiosk on its paths, the one it is reached on first, as far as allowed.
+     * The first that answers as this kiosk becomes its path and sets its status; when none does
+     * and its path was among them, it is unreachable, else it stays as it was. A check never
+     * takes a kiosk out of the list: an address mDNS found that stays silent only leaves that
+     * source, and the kiosk stays as long as another one names it.
+     *
+     * @param force whether to ask even right after the last check, such as after a 429
+     */
+    fun check(p: Peer?, direct: Boolean, relayed: Boolean, force: Boolean = false) {
         if (p == null || !running) return
         var busy = false
-        var keep = false
+        var sources = false
         synchronized(p) {
-            if (!again && System.currentTimeMillis() - p.checked < 1500) return
-            p.checked = System.currentTimeMillis()
-            // Ready stays as it was while the check runs, so the list doesn't flicker offline.
-            var ready = false
-            try {
-                if (p.adminTls && !checkPin(p, true)) {
-                    changed()
-                    return
+            val paths = ArrayList<Endpoint>()
+            val d = p.direct
+            val r = p.relayed
+            if (direct && d != null) paths.add(d)
+            // Its path first: a kiosk reached through the relay is not held up by its address at
+            // home, which stays silent elsewhere until the connection times out.
+            if (relayed && r != null) paths.add(if (p.viaRelay) 0 else paths.size, r)
+            // A kiosk no source gives a path for is asked where it is.
+            if (d == null && r == null) paths.add(p.path())
+            if (paths.isEmpty()) return
+            val now = System.currentTimeMillis()
+            if (!force && now - p.checked < 1500) return
+            p.checked = now
+            val path = p.path()
+            for (at in paths) {
+                when (ask(p, at)) {
+                    Answer.YES -> {
+                        if (!at.relay) sources = kiosks.direct(at, true, now, STALE_MS) or sources
+                        if (kiosks.answered(at, p.id)) sources = true
+                        break
+                    }
+                    Answer.BUSY -> {
+                        // Kiosks answer one identity request a second from an address: another
+                        // check was just before this one. The kiosk keeps what it showed and is
+                        // asked once more after a moment; after a second 429 the next regular
+                        // check tells.
+                        busy = !force
+                        break
+                    }
+                    Answer.SELF -> {
+                        sources = kiosks.answered(at, config.id())
+                        break
+                    }
+                    Answer.NO -> {
+                        if (!at.relay) sources = kiosks.direct(at, false, now, STALE_MS) or sources
+                        if (at == path) {
+                            p.status = Peer.Status.UNREACHABLE
+                            p.ready = false
+                        }
+                    }
                 }
-                val j = get(p, true, "/api/intercom/identity")
-                p.id = j.getString("id")
-                p.name = j.optString("name", "")
-                p.version = j.optString("version")
-                p.video = j.optBoolean("video")
-                p.resume = j.optBoolean("resume")
-                if (config.id() == p.id) {
-                    peers.remove(p.addressKey())
-                    return
-                }
-                p.seen = System.currentTimeMillis()
-                // The same device found at another address before, such as after a new IP address.
-                peers.values.removeIf { o -> o !== p && !o.manual && p.id.isNotEmpty() && p.id == o.id }
-                val endpoint = j.optJSONObject("endpoint")
-                p.port = endpoint?.getInt("port") ?: p.adminPort
-                p.tls = endpoint?.getBoolean("tls") ?: p.adminTls
-                if (p.port < 1 || p.port > 65535) throw Exception("Invalid port")
-                if (!j.optBoolean("enabled")) p.status = Peer.Status.OFF
-                else if (Wire.fingerprint(config.key()) != j.optString("key"))
-                    p.status = Peer.Status.KEY_MISMATCH
-                else if (p.tls != config.tls()) p.status = Peer.Status.TLS_MISMATCH
-                else if (j.optBoolean("dnd")) p.status = Peer.Status.DND
-                else if (p.tls && !checkPin(p, false)) {
-                    // Waits for the certificate to be confirmed.
-                } else {
-                    p.status = Peer.Status.READY
-                    ready = true
-                    p.ready = true
-                    // Widgets show the kiosk's name and, if it does video, a video button.
-                    if (config.remember(p) && context != null) KioskWidget.refreshAll(context)
-                }
-            } catch (b: Busy) {
-                // Kiosks answer one identity request a second from an address: another check was
-                // just before this one. The kiosk keeps what it showed and is asked once more after
-                // a moment; after a second 429 the next regular check tells.
-                keep = true
-                busy = !again
-            } catch (e: Exception) {
-                p.status = Peer.Status.UNREACHABLE
-                // mDNS brings it back once it announces itself again.
-                if (!p.manual && !p.viaRelay && System.currentTimeMillis() - p.seen > STALE_MS)
-                    peers.remove(p.addressKey(), p)
-            } finally {
-                if (!keep) p.ready = ready
             }
         }
+        if (sources) reconcile()
         if (busy) {
             try {
-                timer.schedule({ io.execute { probe(p, true) } }, BUSY_RETRY_MS, TimeUnit.MILLISECONDS)
+                timer.schedule(
+                    { io.execute { check(p, direct, relayed, true) } },
+                    BUSY_RETRY_MS,
+                    TimeUnit.MILLISECONDS,
+                )
             } catch (ignored: RejectedExecutionException) {
                 // Stopping.
             }
@@ -594,6 +601,80 @@ internal class Engine(
         }
         updateRelayMode()
         changed()
+    }
+
+    private enum class Answer {
+        /** It answered as this kiosk, and is reached there now. */
+        YES,
+
+        /** It said to ask again in a moment. */
+        BUSY,
+
+        /** This phone answered: an address added by hand that leads here. */
+        SELF,
+
+        /** Nothing answered, or another device did. */
+        NO,
+    }
+
+    /**
+     * Asks the kiosk at [at] who it is; when it is this kiosk, [at] becomes its path and its
+     * status is set from the answer. Ready stays as it was while the check runs, so the list
+     * doesn't flicker offline. Called under the kiosk's lock.
+     */
+    private fun ask(p: Peer, at: Endpoint): Answer {
+        val probe = Peer(at.host, at.port, at.tls).also { it.viaRelay = at.relay }
+        try {
+            if (at.tls && !checkPin(probe, true)) {
+                if (p.id.isNotEmpty() && at != p.path() && p.ready) return Answer.NO
+                p.use(at)
+                p.candidatePin = probe.candidatePin
+                p.candidatePort = probe.candidatePort
+                p.status = Peer.Status.CONFIRM_CERT
+                p.ready = false
+                return Answer.YES
+            }
+            val j = get(probe, true, "/api/intercom/identity")
+            val id = j.getString("id")
+            if (id == config.id()) return Answer.SELF
+            // Another device at the address, such as after the kiosk moved: not this kiosk.
+            if (p.id.isNotEmpty() && p.id != id) return Answer.NO
+            if (p.viaRelay != at.relay) {
+                val how = if (at.relay) "through the relay" else "directly"
+                Log.i("IntercomRelay", "relay: " + p.name + " answers " + how)
+                diagnostics.event("A kiosk answers $how now")
+            }
+            p.use(at)
+            p.id = id
+            p.name = j.optString("name", "")
+            p.version = j.optString("version")
+            p.video = j.optBoolean("video")
+            p.resume = j.optBoolean("resume")
+            val endpoint = j.optJSONObject("endpoint")
+            p.port = endpoint?.getInt("port") ?: p.adminPort
+            p.tls = endpoint?.getBoolean("tls") ?: p.adminTls
+            if (p.port < 1 || p.port > 65535) throw Exception("Invalid port")
+            var ready = false
+            if (!j.optBoolean("enabled")) p.status = Peer.Status.OFF
+            else if (Wire.fingerprint(config.key()) != j.optString("key"))
+                p.status = Peer.Status.KEY_MISMATCH
+            else if (p.tls != config.tls()) p.status = Peer.Status.TLS_MISMATCH
+            else if (j.optBoolean("dnd")) p.status = Peer.Status.DND
+            else if (p.tls && !checkPin(p, false)) {
+                // Waits for the certificate to be confirmed.
+            } else {
+                p.status = Peer.Status.READY
+                ready = true
+                // Widgets show the kiosk's name and, if it does video, a video button.
+                if (config.remember(p) && context != null) KioskWidget.refreshAll(context)
+            }
+            p.ready = ready
+            return Answer.YES
+        } catch (b: Busy) {
+            return Answer.BUSY
+        } catch (e: Exception) {
+            return Answer.NO
+        }
     }
 
     /**
@@ -611,39 +692,34 @@ internal class Engine(
         r.setPaused(home)
     }
 
-    /** Puts the gateway's kiosks into the list while the tunnel is up, and takes them out after. */
-    private fun syncRelayPeers() {
+    /**
+     * The relay changed: a new state or a new list from the gateway. Its list is kept while the
+     * tunnel is down or paused, so its kiosks stay listed, unreachable; it goes only with the
+     * relay. A new tunnel or a changed list checks its kiosks once, in place of the regular check
+     * that skips them while the app is not on screen.
+     */
+    private fun relayChanged() {
         val r = relay
-        val keep = HashSet<String>()
+        val up = r != null && r.state() == RelayClient.State.CONNECTED
         var list = ""
-        if (r != null && r.state() == RelayClient.State.CONNECTED) {
-            val kiosks = r.kiosks()
+        if (up) {
+            val kiosks = r!!.kiosks()
             list = kiosks.toString()
+            val named = ArrayList<Sighting>()
             for (i in 0 until kiosks.length()) {
                 val k = kiosks.optJSONObject(i)
                 if (k == null || k.optString("address").isEmpty()) continue
-                val p = Peer(k.optString("address"), k.optInt("port", 2324), k.optBoolean("tls"))
-                p.id = k.optString("id")
-                p.name = k.optString("name")
-                p.viaRelay = true
-                p.seen = System.currentTimeMillis()
-                val key = p.addressKey()
-                keep.add(key)
-                val old = peers[key]
-                // A kiosk that answers directly stays direct.
-                if (old != null && (old.viaRelay || old.ready)) continue
-                if (old != null) p.manual = old.manual
-                peers[key] = p
-                io.execute { probe(p) }
+                val at = Endpoint(k.optString("address"), k.optInt("port", 2324), k.optBoolean("tls"))
+                named.add(Sighting(k.optString("id"), k.optString("name"), at))
             }
-        }
-        peers.values.removeIf { it.viaRelay && it.addressKey() !in keep }
-        relayKiosks = keep.size
-        // A new tunnel or a changed list: its kiosks are checked once, in place of the regular
-        // check that skips them while the app is not on screen.
+            this.kiosks.relayList(named)
+        } else if (r == null) this.kiosks.relayList(emptyList())
+        reconcile()
         if (list != relayListChecked) {
             relayListChecked = list
-            for (p in peers.values) if (p.viaRelay) io.execute { probe(p) }
+            if (up)
+                for (p in peers.values)
+                    if (p.relayed != null && (p.viaRelay || !p.ready)) io.execute { probe(p) }
         }
     }
 
@@ -1496,17 +1572,19 @@ internal class Engine(
      */
     private fun pathTo(call: Peer): Peer? {
         val local = localNetwork()
-        var relayed: Peer? = null
-        var listed = false
-        for (p in peers.values) {
-            if (call.id != p.id) continue
-            listed = true
-            if (!p.ready) continue
-            if (!p.viaRelay) {
-                if (local) return p
-            } else if (relayPort() > 0) relayed = p
+        val k = peers.values.firstOrNull { it.id == call.id }
+        if (k != null) {
+            if (k.ready && (if (k.viaRelay) relayPort() > 0 else local)) return k
+            // Its path is gone, such as the Wi-Fi at home: through the relay, which the resume
+            // itself tries, before the next check would turn the kiosk to it.
+            val r = k.relayed ?: return null
+            if (relayPort() <= 0) return null
+            return Peer.from(k.json(), r.host).also {
+                it.use(r)
+                it.resume = k.resume
+            }
         }
-        if (listed || call.viaRelay) return relayed
+        if (call.viaRelay) return null
         // A caller that is no listed kiosk, such as the gateway calling for a bridge: its address
         // from the call, directly on a local network, else through the relay, which reaches the
         // gateway's own ports.
@@ -1875,7 +1953,10 @@ internal class Engine(
         val on = config.relayOn()
         plain?.relayed = on
         encrypted?.relayed = on
-        if (!on) return
+        if (!on) {
+            if (old != null) relayChanged()
+            return
+        }
         var self: RelayClient? = null
         val r =
             RelayClient(
@@ -1890,8 +1971,7 @@ internal class Engine(
                 config.relaySlug(),
                 {
                     tls.relay = self?.socketFactory()
-                    syncRelayPeers()
-                    changed()
+                    relayChanged()
                     // Not under the relay's locks, which may be held here.
                     try {
                         timer.execute { resumeThroughRelay() }
