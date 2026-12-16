@@ -40,6 +40,12 @@ internal class AudioPipe(private val context: Context, private val sink: Sink) {
 
     private val manager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val queue = ArrayBlockingQueue<ByteArray>(6)
+
+    /** For the call's quality in the diagnostics: frames from the far side, those dropped as the
+     * queue was full, and frames sent. */
+    @Volatile private var received = 0
+    @Volatile private var dropped = 0
+    @Volatile private var sent = 0
     @Volatile private var running = false
     @Volatile private var sending = false
     @Volatile var level = 0.0
@@ -92,6 +98,9 @@ internal class AudioPipe(private val context: Context, private val sink: Sink) {
     @Synchronized
     fun start(microphone: Boolean) {
         if (running) return
+        received = 0
+        dropped = 0
+        sent = 0
         microphoneAvailable = false
         microphoneProblem = ""
         startupStep = "audio focus"
@@ -202,6 +211,7 @@ internal class AudioPipe(private val context: Context, private val sink: Sink) {
                                         if (sending) {
                                             level = meter(frame)
                                             sink.frame(frame.copyOf())
+                                            sent++
                                         }
                                         filled = 0
                                     }
@@ -301,9 +311,11 @@ internal class AudioPipe(private val context: Context, private val sink: Sink) {
 
     fun receive(b: ByteArray) {
         if (!running || b.isEmpty() || b.size > 8192 || b.size and 1 != 0) return
+        received++
         if (!queue.offer(b)) {
             queue.poll()
             queue.offer(b)
+            dropped++
         }
     }
 
@@ -380,6 +392,9 @@ internal class AudioPipe(private val context: Context, private val sink: Sink) {
         }
         join(capture)
         join(playback)
+        val gaps = try { track?.underrunCount ?: 0 } catch (e: Exception) { 0 }
+        if (received > 0 || sent > 0)
+            diagnostics.event("Audio: received $received frames, dropped $dropped, playback gaps $gaps, sent $sent")
         record?.release()
         record = null
         track?.release()

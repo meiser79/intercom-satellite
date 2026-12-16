@@ -230,6 +230,7 @@ internal class RelayClient(
         t.pong = pong
         val sent = t.ws!!.send(Wire.obj("type", "ping").toString())
         val answered = sent && pong.await(WAIT, TimeUnit.MILLISECONDS)
+        if (t.pong === pong) t.pong = null
         if (answered) {
             for (s in streams.values) if (s.got.get() > s.ackSent) ack(s)
         } else {
@@ -238,6 +239,25 @@ internal class RelayClient(
             return
         }
         if (System.currentTimeMillis() - t.validated >= validateEvery) validate(t)
+    }
+
+    /**
+     * The time a ping takes through the tunnel to the gateway and back, for the diagnostics; -1
+     * without a tunnel or an answer within [PING_WAIT]. Not while the keepalive waits for its pong.
+     */
+    fun ping(): Long {
+        val t = current
+        if (t == null || state != State.CONNECTED || t.pong != null) return -1
+        val pong = CountDownLatch(1)
+        t.pong = pong
+        try {
+            val start = System.nanoTime()
+            if (!t.ws!!.send(Wire.obj("type", "ping").toString())) return -1
+            if (!pong.await(PING_WAIT, TimeUnit.MILLISECONDS)) return -1
+            return (System.nanoTime() - start) / 1_000_000
+        } finally {
+            if (t.pong === pong) t.pong = null
+        }
     }
 
     /** The network changed: a tunnel on the old one is given up, a retry comes at once. */
@@ -383,6 +403,7 @@ internal class RelayClient(
 
     private fun set(s: State, p: Problem, d: String) {
         val change = s != state || p != problem || d != detail
+        if (s != state) log("relay: " + state + " -> " + s + if (p != Problem.NONE) " ($p)" else "")
         state = s
         problem = p
         detail = d
@@ -427,8 +448,10 @@ internal class RelayClient(
                 backoff = 5_000
                 set(State.CONNECTING, Problem.NONE, "")
             }
+            val wait = if (wasUp) 1_000 else backoff
+            log("relay: next try in " + wait / 1000 + " s")
             try {
-                synchronized(wake) { if (!paused) wake.wait(if (wasUp) 1_000 else backoff) }
+                synchronized(wake) { if (!paused) wake.wait(wait) }
             } catch (e: InterruptedException) {
                 break
             }
@@ -439,6 +462,8 @@ internal class RelayClient(
 
     /** One session; returns once it ends, true when the tunnel was up. */
     private fun session(): Boolean {
+        val started = System.currentTimeMillis()
+        fun took() = "after " + (System.currentTimeMillis() - started) + " ms"
         val h = HaSocket(ws(base) + "/api/websocket")
         synchronized(this) {
             if (!running) {
@@ -448,6 +473,7 @@ internal class RelayClient(
             ha = h
         }
         h.signIn()
+        log("relay: signed in to Home Assistant " + took())
 
         // The gateway announces its slug on the home network; without it there is nothing to ask.
         if (slug.isEmpty()) throw Failure(Problem.NO_SLUG, "")
@@ -463,6 +489,7 @@ internal class RelayClient(
         val session =
             h.call(Wire.obj("type", "supervisor/ingress/session", "slug", slug)).optString("session")
         if (session.isEmpty()) throw Failure(Problem.HA_ERROR, "no ingress session")
+        log("relay: ingress session " + took())
 
         if (paused) return false
         val t = Tunnel()
@@ -487,7 +514,7 @@ internal class RelayClient(
         t.refused?.let { throw Failure(t.problem, it) }
         log(
             "relay: " + (if (t.resumed) "resumed" else "connected") + " through " + slug +
-                ", port " + t.port
+                ", port " + t.port + ", " + t.kiosks.length() + " kiosks, " + took()
         )
         // Home Assistant pings its WebSocket every minute, which would wake the phone as often;
         // the keepalive signs in anew when the session needs confirming.
@@ -683,6 +710,7 @@ internal class RelayClient(
                     "pong" -> pong?.countDown()
                     "kiosks" -> {
                         kiosks = m.optJSONArray("kiosks") ?: JSONArray()
+                        log("relay: the gateway lists " + kiosks.length() + " kiosks")
                         listener.changed()
                     }
                     "error" -> {
@@ -1204,6 +1232,7 @@ internal class RelayClient(
          */
         private const val VALIDATE_EVERY = 6 * 60_000L
         private const val WAIT = 15_000L
+        private const val PING_WAIT = 3_000L
 
         /** A message in an HaSocket's queue that says the connection is gone. */
         private const val CLOSED = ""

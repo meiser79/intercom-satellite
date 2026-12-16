@@ -73,6 +73,12 @@ internal class VideoLink(val link: IntercomServer.Link, private val events: Even
 
     @Synchronized fun dropped(): Int = dropped
 
+    @Synchronized fun received(): Int = received
+
+    /** For the call's quality in the diagnostics. */
+    @Synchronized
+    fun stats(): String = "sent $sent frames, dropped $dropped, received $received"
+
     fun close() {
         link.close()
     }

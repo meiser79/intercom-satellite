@@ -1463,7 +1463,7 @@ internal class Engine(
         old?.close()
         val v = videoLink
         videoLink = null
-        v?.close()
+        closeVideo(v)
         videoRetry?.cancel(false)
         if (!reconnecting) {
             reconnecting = true
@@ -1701,7 +1701,7 @@ internal class Engine(
             link.close()
             return
         }
-        videoLink?.close()
+        closeVideo(videoLink)
         val next =
             VideoLink(
                 link,
@@ -1846,12 +1846,19 @@ internal class Engine(
         }
     }
 
+    /** Closes a video socket and tells in the diagnostics how its frames fared. */
+    private fun closeVideo(l: VideoLink?) {
+        if (l == null) return
+        if (l.sent() > 0 || l.received() > 0) diagnostics.event("Video: " + l.stats())
+        l.close()
+    }
+
     private fun resetVideo() {
         videoRetry?.cancel(false)
         videoRetry = null
         val l = videoLink
         videoLink = null
-        l?.close()
+        closeVideo(l)
         video.stop()
         peerVideo = false
         cameraOn = false
@@ -1861,6 +1868,17 @@ internal class Engine(
 
     override fun httpEvent(event: String) {
         if (active()) diagnostics.event(event)
+    }
+
+    /** After a call through the relay: three pings through the tunnel, for its quality. */
+    private fun pingRelay(r: RelayClient) {
+        try {
+            checks.execute {
+                val times = (1..3).map { r.ping() }
+                Log.i("IntercomRelay", "relay: ping " + times.joinToString(" / ") { if (it < 0) "-" else "$it ms" })
+            }
+        } catch (stopped: RejectedExecutionException) {
+        }
     }
 
     @Synchronized
@@ -1884,6 +1902,9 @@ internal class Engine(
             missed++
         }
         val oldLink = link
+        val r = relay
+        if (r != null && (old?.viaRelay == true || (oldState == CallState.BROADCASTING && relayUp())))
+            pingRelay(r)
         if (oldState == CallState.BROADCASTING) {
             val all = Peer("", 2324, false)
             all.id = ""
