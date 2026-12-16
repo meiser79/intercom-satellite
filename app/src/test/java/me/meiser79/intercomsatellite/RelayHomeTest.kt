@@ -213,4 +213,24 @@ class RelayHomeTest {
         engine.tick(false)
         verify(r).setPaused(false)
     }
+
+    /**
+     * Back on the Wi-Fi at home, a kiosk already answers directly when the change of network
+     * settles, such as at the end of a call: the relay pauses, without a new tunnel first.
+     */
+    @Test
+    fun backHomeTheRelayPausesWithoutANewTunnel() {
+        val r = mock(RelayClient::class.java)
+        `when`(r.state()).thenReturn(RelayClient.State.CONNECTED)
+        val p = relayed(kiosk.listeningPort, "kiosk")
+        engine.relay = r
+        engine.state = CallState.IN_CALL
+        checkDirect(p)
+        assertFalse(p.viaRelay)
+        engine.localNetwork = { true }
+        engine.networkChanged()
+        engine.state = CallState.IDLE
+        verify(r, timeout(Engine.SETTLE_MS + 2_000)).setPaused(true)
+        verify(r, never()).reconnect()
+    }
 }

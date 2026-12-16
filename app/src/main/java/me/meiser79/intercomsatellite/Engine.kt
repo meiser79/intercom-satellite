@@ -452,8 +452,12 @@ internal class Engine(
                             heldNetworkAt = at
                         }
                         // A tunnel opened since, e.g. for a call that moved into it, runs on the
-                        // new network already.
-                        else if (!r.upSince(at)) r.reconnect()
+                        // new network already. Back home, with a kiosk that answers directly, the
+                        // relay pauses in place of a new tunnel that would go down at once.
+                        else if (!r.upSince(at)) {
+                            if (peers.values.any { !it.viaRelay && it.ready }) updateRelayMode()
+                            else r.reconnect()
+                        }
                     },
                     SETTLE_MS,
                     TimeUnit.MILLISECONDS,
