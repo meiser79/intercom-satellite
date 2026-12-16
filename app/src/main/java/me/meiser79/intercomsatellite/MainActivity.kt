@@ -332,7 +332,7 @@ internal class MainActivity : AppCompatActivity(), CallPanel.Host, KioskDialogs.
         syncPip(e)
         if (answerPending &&
             e != null &&
-            e.state == "ringing" &&
+            e.state == CallState.RINGING &&
             e.callId == intent.getStringExtra(EXTRA_CALL)
         ) {
             answerPending = false
@@ -396,7 +396,7 @@ internal class MainActivity : AppCompatActivity(), CallPanel.Host, KioskDialogs.
         // Only a call may appear above the lock screen or wake the display. Otherwise the app
         // would stay on top of the keyguard whenever it was open while the phone locked.
         setShowWhenLocked(calling)
-        setTurnScreenOn(calling && e!!.state == "ringing")
+        setTurnScreenOn(calling && e!!.state == CallState.RINGING)
         // The screen stays on through a call, which is watched or held rather than touched; held
         // to the ear, the proximity lock still turns it off.
         if (calling) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)

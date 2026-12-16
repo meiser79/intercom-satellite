@@ -135,7 +135,7 @@ class RelayHomeTest {
         `when`(r.state()).thenReturn(RelayClient.State.CONNECTED)
         val p = relayed(kiosk.listeningPort, "kiosk")
         engine.relay = r
-        engine.state = "in_call"
+        engine.state = CallState.IN_CALL
         checkDirect(p)
         assertFalse(p.viaRelay)
         verify(r, never()).setPaused(true)
@@ -151,7 +151,7 @@ class RelayHomeTest {
         val r = mock(RelayClient::class.java)
         `when`(r.state()).thenReturn(RelayClient.State.CONNECTED)
         engine.relay = r
-        engine.state = "in_call"
+        engine.state = CallState.IN_CALL
         engine.networkChanged()
         verify(r, after(Engine.SETTLE_MS + 500).never()).reconnect()
 

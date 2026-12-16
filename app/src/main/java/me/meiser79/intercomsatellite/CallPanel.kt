@@ -198,8 +198,8 @@ internal class CallPanel(
 
     /** Structural update: which controls are visible and what the texts say. */
     fun render(e: Engine) {
-        val ringing = e.state == "ringing"
-        val live = e.state == "in_call" || e.state == "broadcasting"
+        val ringing = e.state == CallState.RINGING
+        val live = e.state in setOf(CallState.IN_CALL, CallState.BROADCASTING)
         val peer = e.peer
 
         tag.setText(
@@ -218,7 +218,7 @@ internal class CallPanel(
         )
         name.text =
             when {
-                e.state == "broadcasting" -> e.announcementTitle
+                e.state == CallState.BROADCASTING -> e.announcementTitle
                 peer == null -> root.context.getString(R.string.fallback_kiosk)
                 else -> config.display(peer)
             }
@@ -233,7 +233,8 @@ internal class CallPanel(
         accept.visibility = if (ringing) View.VISIBLE else View.GONE
         val cameraUsable = e.peerVideo && !e.broadcast && e.cameraReady()
         acceptVideo.visibility = if (ringing && cameraUsable) View.VISIBLE else View.GONE
-        val callUnderway = e.state == "calling" || e.state == "connecting" || e.state == "in_call"
+        val callUnderway =
+            e.state in setOf(CallState.CALLING, CallState.CONNECTING, CallState.IN_CALL)
         camera.visibility = if (callUnderway && cameraUsable) View.VISIBLE else View.GONE
         switchCamera.visibility =
             if (callUnderway && cameraUsable && e.cameraOn && e.video.canSwitchCamera())
@@ -256,7 +257,7 @@ internal class CallPanel(
         full.switchCamera.visibility = switchCamera.visibility
         // A video call opens in full screen once, as it is answered; leaving it stays left.
         val activity = root.context as? Activity
-        if (e.state == "in_call" &&
+        if (e.state == CallState.IN_CALL &&
             !e.broadcast &&
             FullScreenVideo.possible(e) &&
             e.callId != fullScreenCall &&
@@ -268,7 +269,7 @@ internal class CallPanel(
         full.render(e)
         talk.visibility = if (live) View.VISIBLE else View.GONE
         // While a call made here rings, the loudspeaker can already be chosen.
-        val dialing = e.state == "calling" && !e.broadcast
+        val dialing = e.state == CallState.CALLING && !e.broadcast
         speaker.visibility = if (live || dialing) View.VISIBLE else View.GONE
         if (dialing) speaker.isChecked = e.speaker
         pushToTalk.visibility = if (live) View.VISIBLE else View.GONE
@@ -425,11 +426,11 @@ internal class CallPanel(
     private fun statusText(e: Engine): String {
         val res =
             when (e.state) {
-                "calling" -> R.string.status_calling
-                "ringing" -> R.string.status_ringing
-                "connecting" -> R.string.status_connecting
-                "listening" -> R.string.status_listening
-                "broadcasting" -> return e.detail
+                CallState.CALLING -> R.string.status_calling
+                CallState.RINGING -> R.string.status_ringing
+                CallState.CONNECTING -> R.string.status_connecting
+                CallState.LISTENING -> R.string.status_listening
+                CallState.BROADCASTING -> return e.detail
                 else ->
                     if (e.reconnecting) R.string.status_reconnecting
                     else R.string.status_connected

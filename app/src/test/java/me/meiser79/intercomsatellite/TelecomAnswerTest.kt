@@ -65,7 +65,7 @@ class TelecomAnswerTest {
     @Test
     fun takenRemotelyTheMicrophoneOpensAndTheRouteStays() {
         engine.answerRemotely()
-        assertEquals("connecting", engine.state)
+        assertEquals(CallState.CONNECTING, engine.state)
         verify(audio).start(true)
         engine.attach("first", mock(IntercomServer.Link::class.java))
         assertTrue(engine.handsFree)

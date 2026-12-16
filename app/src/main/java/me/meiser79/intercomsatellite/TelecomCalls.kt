@@ -134,14 +134,14 @@ internal class TelecomCalls(private val service: IntercomService) : AudioPipe.Ro
             if (!live || held.id != e.callId || held.engine !== e) end(held, cause(held, e))
         }
         if (live && call == null && e.callId != refused &&
-            (e.state == "ringing" || e.state == "calling")
+            e.state in setOf(CallState.RINGING, CallState.CALLING)
         ) begin(e)
         val held = call ?: return
         syncMute(held, e)
         if (held.active || held.over) return
         val connected =
-            if (held.incoming) e.state == "connecting" || e.state == "in_call"
-            else e.state == "in_call"
+            if (held.incoming) e.state in setOf(CallState.CONNECTING, CallState.IN_CALL)
+            else e.state == CallState.IN_CALL
         if (!connected) return
         held.active = true
         val type = callType(e)
@@ -156,7 +156,7 @@ internal class TelecomCalls(private val service: IntercomService) : AudioPipe.Ro
      * Telecom mutes through the phone's microphone mute, which the app sets the same way.
      */
     private fun syncMute(held: Held, e: Engine) {
-        if (!held.active || held.over || e.state != "in_call") return
+        if (!held.active || held.over || e.state != CallState.IN_CALL) return
         val muted = !e.sending
         if (muted == held.muted) return
         mute(held, muted)
@@ -191,7 +191,7 @@ internal class TelecomCalls(private val service: IntercomService) : AudioPipe.Ro
             return
         }
         val name = e.peer?.let { e.config.display(it) } ?: service.getString(R.string.fallback_kiosk)
-        val held = Held(e.callId, e, e.state == "ringing")
+        val held = Held(e.callId, e, e.state == CallState.RINGING)
         // A call made here plays where its call screen says from the start, ringback included.
         if (!held.incoming && e.speaker) held.wanted = AudioPipe.SPEAKER
         call = held
@@ -277,7 +277,7 @@ internal class TelecomCalls(private val service: IntercomService) : AudioPipe.Ro
     /** Answered on a headset, car or watch. */
     private fun answered(held: Held) {
         val e = held.engine
-        check(call === held && e.callId == held.id && e.state == "ringing") { "Call gone" }
+        check(call === held && e.callId == held.id && e.state == CallState.RINGING) { "Call gone" }
         // Answering needs the microphone; without the permission only the app can ask for it.
         check(
             service.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
@@ -295,7 +295,7 @@ internal class TelecomCalls(private val service: IntercomService) : AudioPipe.Ro
         if (e.callId == held.id && e.active())
             e.finish(
                 e.msg.get(
-                    if (e.state == "ringing") R.string.msg_call_declined
+                    if (e.state == CallState.RINGING) R.string.msg_call_declined
                     else R.string.msg_call_ended
                 ),
                 true,

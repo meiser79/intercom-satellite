@@ -113,7 +113,7 @@ class EngineCallTest {
         assertTrue(socketOpened.await(10, TimeUnit.SECONDS))
     }
 
-    private fun awaitState(state: String) {
+    private fun awaitState(state: CallState) {
         val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
         while (state != engine.state && System.nanoTime() < until) Thread.sleep(20)
         assertEquals(engine.diagnostics.report(), state, engine.state)
@@ -127,7 +127,7 @@ class EngineCallTest {
         val until = System.currentTimeMillis() + 10000
         while (!engine.kioskRings && System.currentTimeMillis() < until) Thread.sleep(10)
         assertTrue(engine.kioskRings)
-        assertEquals("calling", engine.state)
+        assertEquals(CallState.CALLING, engine.state)
     }
 
     @Test
@@ -149,21 +149,21 @@ class EngineCallTest {
             )
             .execute()
             .close()
-        awaitState("in_call")
+        awaitState(CallState.IN_CALL)
         assertFalse(engine.speaker)
     }
 
     @Test
     fun outgoingCallStaysConnectedAfterKioskAccepts() {
         answerFromKiosk()
-        awaitState("in_call")
+        awaitState(CallState.IN_CALL)
         assertNotNull(engine.link)
         verify(audio).start(true)
         engine.talk(true)
         assertTrue(engine.sending)
         verify(audio).sending(true)
         engine.finish("Call ended", true)
-        assertEquals("idle", engine.state)
+        assertEquals(CallState.IDLE, engine.state)
     }
 
     @Test
@@ -171,7 +171,7 @@ class EngineCallTest {
         `when`(audio.microphoneAvailable).thenReturn(false)
         `when`(audio.microphoneProblem).thenReturn("AudioRecord unavailable")
         answerFromKiosk()
-        awaitState("in_call")
+        awaitState(CallState.IN_CALL)
         assertNotNull(engine.link)
         engine.talk(true)
         assertFalse(engine.sending)
@@ -184,7 +184,7 @@ class EngineCallTest {
         `when`(audio.startupStep).thenReturn("playback")
         doThrow(IllegalStateException("secret-token-do-not-log")).`when`(audio).start(true)
         answerFromKiosk()
-        awaitState("idle")
+        awaitState(CallState.IDLE)
         val report = engine.diagnostics.report()
         assertTrue(report.contains("playback"))
         assertTrue(report.contains("IllegalStateException"))

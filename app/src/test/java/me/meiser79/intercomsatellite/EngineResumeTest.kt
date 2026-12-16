@@ -112,7 +112,7 @@ class EngineResumeTest {
     /** The phone calls the kiosk, the kiosk answers and takes the audio socket. */
     private fun connected(): IntercomServer.Link {
         engine.call(target)
-        awaitState("calling")
+        awaitState(CallState.CALLING)
         val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
         while (invitation == null && System.nanoTime() < until) Thread.sleep(20)
         assertNotNull(invitation)
@@ -129,11 +129,11 @@ class EngineResumeTest {
             .use { assertEquals(200, it.code) }
         val l = kioskLinks.poll(10, TimeUnit.SECONDS)
         assertNotNull(l)
-        awaitState("in_call")
+        awaitState(CallState.IN_CALL)
         return l!!
     }
 
-    private fun awaitState(state: String) {
+    private fun awaitState(state: CallState) {
         val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
         while (state != engine.state && System.nanoTime() < until) Thread.sleep(20)
         assertEquals(engine.diagnostics.report(), state, engine.state)
@@ -164,7 +164,7 @@ class EngineResumeTest {
         val second = kioskLinks.poll(10, TimeUnit.SECONDS)
         assertNotNull(engine.diagnostics.report(), second)
         awaitResumed()
-        assertEquals("in_call", engine.state)
+        assertEquals(CallState.IN_CALL, engine.state)
         assertEquals(id, engine.callId)
         assertNotNull(engine.link)
     }
@@ -176,7 +176,7 @@ class EngineResumeTest {
         val first = connected()
         first.close()
         assertNotNull(resumes.poll(10, TimeUnit.SECONDS))
-        awaitState("idle")
+        awaitState(CallState.IDLE)
     }
 
     @Test
@@ -184,7 +184,7 @@ class EngineResumeTest {
         val first = connected()
         first.text(Wire.obj("type", "end").toString())
         first.close()
-        awaitState("idle")
+        awaitState(CallState.IDLE)
         assertNull(resumes.poll(500, TimeUnit.MILLISECONDS))
     }
 
@@ -216,7 +216,7 @@ class EngineResumeTest {
             gateway.token("bridge-3", "gateway"),
             "127.0.0.1",
         )
-        awaitState("ringing")
+        awaitState(CallState.RINGING)
         engine.answer()
         val open = CountDownLatch(1)
         val first =
@@ -234,13 +234,13 @@ class EngineResumeTest {
                 },
             )
         assertTrue(open.await(10, TimeUnit.SECONDS))
-        awaitState("in_call")
+        awaitState(CallState.IN_CALL)
         first.cancel() // the link dies, no end
         val resume = resumes.poll(10, TimeUnit.SECONDS)
         assertNotNull(engine.diagnostics.report(), resume)
         assertNotNull(engine.diagnostics.report(), kioskLinks.poll(10, TimeUnit.SECONDS))
         awaitResumed()
-        assertEquals("in_call", engine.state)
+        assertEquals(CallState.IN_CALL, engine.state)
     }
 
     @Test
@@ -262,7 +262,7 @@ class EngineResumeTest {
         val first = connected()
         assertFalse(invitation!!.getJSONObject("from").getBoolean("reconnects"))
         first.close()
-        awaitState("idle")
+        awaitState(CallState.IDLE)
         assertNull(resumes.poll(500, TimeUnit.MILLISECONDS))
     }
 }

@@ -289,7 +289,7 @@ class IntercomService : Service() {
         if (e != null) syncButtons(e)
     }
 
-    private fun callShown(e: Engine?): Boolean = phoneCall && e != null && e.state != "ringing"
+    private fun callShown(e: Engine?): Boolean = phoneCall && e != null && e.state != CallState.RINGING
 
     /** Posts the service's notification when it changes, a change that comes too soon later. */
     private fun postOngoing(e: Engine) {
@@ -392,8 +392,8 @@ class IntercomService : Service() {
         relayWatch.sync(e)
         stayAwake(e.active())
         telecom.sync(e)
-        ringback(e.state == "calling" && e.kioskRings)
-        val ringing = e.state == "ringing"
+        ringback(e.state == CallState.CALLING && e.kioskRings)
+        val ringing = e.state == CallState.RINGING
         if (ringing && ringingId != e.callId) {
             stopRing()
             ringingId = e.callId
@@ -558,7 +558,7 @@ class IntercomService : Service() {
     }
 
     private fun ongoingText(e: Engine): String {
-        if (e.state == "broadcasting") return getString(R.string.notif_announcement_running)
+        if (e.state == CallState.BROADCASTING) return getString(R.string.notif_announcement_running)
         if (e.active()) {
             val name = e.peer?.let { e.config.display(it) } ?: getString(R.string.fallback_kiosk)
             return getString(R.string.notif_call_with, name)
@@ -695,7 +695,7 @@ class IntercomService : Service() {
      * takes the play button too, and a session here would only show as media on a watch.
      */
     private fun syncButtons(e: Engine) {
-        val wanted = e.active() && e.state != "calling" && !telecom.holding
+        val wanted = e.active() && e.state != CallState.CALLING && !telecom.holding
         if (wanted && buttons == null) {
             val session = MediaSession(this, "IntercomSatellite")
             buttons = session
@@ -739,7 +739,7 @@ class IntercomService : Service() {
 
     private fun headsetButton() {
         val e = engine ?: return
-        if (e.state == "ringing") {
+        if (e.state == CallState.RINGING) {
             // Answering needs the microphone; without the permission only the app can ask for it.
             if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) !=
                 PackageManager.PERMISSION_GRANTED

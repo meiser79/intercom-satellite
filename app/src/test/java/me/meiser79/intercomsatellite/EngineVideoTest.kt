@@ -168,7 +168,7 @@ class EngineVideoTest {
                 )
             engine.incoming(body, kioskWire.token("call-1", "kitchen"), "127.0.0.1")
             engine.answerRemotely()
-            assertEquals("connecting", engine.state)
+            assertEquals(CallState.CONNECTING, engine.state)
             assertNotNull(kiosk.takeRequest(10, TimeUnit.SECONDS))
             assertFalse(engine.cameraOn)
             assertTrue(engine.farCamera)

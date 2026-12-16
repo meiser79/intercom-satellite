@@ -90,12 +90,12 @@ class AnnouncementTest {
         awaitConnected()
         verify(audio).start(true)
         awaitDetail("Hall · Kiosk is busy")
-        assertEquals("broadcasting", engine.state)
+        assertEquals(CallState.BROADCASTING, engine.state)
         engine.talk(true)
         assertTrue(engine.sending)
         verify(audio).sending(true)
         engine.finish("Announcement ended", true)
-        assertEquals("idle", engine.state)
+        assertEquals(CallState.IDLE, engine.state)
     }
 
     /**
@@ -109,7 +109,7 @@ class AnnouncementTest {
             if (synchronized(engine) { engine.announcementLinks.isNotEmpty() }) break
             Thread.sleep(10)
         }
-        assertEquals("broadcasting", engine.state)
+        assertEquals(CallState.BROADCASTING, engine.state)
         assertEquals(1, engine.announcementLinks.size)
     }
 
@@ -140,9 +140,9 @@ class AnnouncementTest {
     @Test
     fun emptyOrOfflineGroupNeverFallsBackToEveryone() {
         engine.announce(setOf(), "Empty")
-        assertEquals("idle", engine.state)
+        assertEquals(CallState.IDLE, engine.state)
         engine.announce(setOf("offline"), "Offline")
-        assertEquals("idle", engine.state)
+        assertEquals(CallState.IDLE, engine.state)
         assertTrue(engine.detail.contains("reachable"))
         assertEquals(0, goodInvites.get())
         assertEquals(0, badInvites.get())
@@ -179,7 +179,7 @@ class AnnouncementTest {
     fun allRejectedEndsWithVisibleReasonButNoRoomNameInDiagnostics() {
         engine.announce(setOf("bad"), "Upstairs")
         awaitDetail("Announcement ended")
-        assertEquals("idle", engine.state)
+        assertEquals(CallState.IDLE, engine.state)
         assertTrue(engine.detail.contains("Hall · Kiosk is busy"))
         assertFalse(engine.diagnostics.report().contains("Hall"))
     }
@@ -197,7 +197,7 @@ class AnnouncementTest {
             engine.announce(setOf("good", "broken"), "Downstairs")
             awaitConnected()
             awaitDetail("Office · Connection ended")
-            assertEquals("broadcasting", engine.state)
+            assertEquals(CallState.BROADCASTING, engine.state)
             assertEquals(1, engine.announcementLinks.size)
             engine.talk(true)
             assertTrue(engine.sending)

@@ -44,7 +44,7 @@ class AnnouncementReceptionTest {
     fun disabledAnnouncementsRefuseAudioButOrdinaryCallsStillRing() {
         `when`(config.acceptAnnouncements()).thenReturn(false)
         assertEquals("dnd", invite("broadcast-1", "broadcast").optString("status"))
-        assertEquals("idle", engine.state)
+        assertEquals(CallState.IDLE, engine.state)
         verify(audio, never()).start(anyBoolean())
         assertEquals("ringing", invite("call-1", "call").optString("status"))
         assertFalse(engine.broadcast)
@@ -64,6 +64,6 @@ class AnnouncementReceptionTest {
         `when`(config.blocks("kitchen")).thenReturn(true)
         assertEquals("dnd", invite("broadcast-1", "broadcast").optString("status"))
         verify(audio, never()).start(anyBoolean())
-        assertEquals("idle", engine.state)
+        assertEquals(CallState.IDLE, engine.state)
     }
 }

@@ -54,7 +54,7 @@ internal class Engine(
     val timer: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor()
     val diagnostics = CallDiagnostics()
     val history = CallHistory(config.prefs)
-    @Volatile var state = "idle"
+    @Volatile var state = CallState.IDLE
     @Volatile var detail = ""
     @Volatile var callId = ""
     @Volatile var peer: Peer? = null
@@ -134,7 +134,7 @@ internal class Engine(
                 object : AudioPipe.Sink {
                     override fun frame(bytes: ByteArray) {
                         if (!sending) return
-                        if (state == "broadcasting") {
+                        if (state == CallState.BROADCASTING) {
                             for (l in announcementLinks.values) l.bytes(bytes)
                         } else {
                             link?.bytes(bytes)
@@ -238,7 +238,7 @@ internal class Engine(
         observer.changed()
     }
 
-    fun active(): Boolean = state != "idle"
+    fun active(): Boolean = state != CallState.IDLE
 
     fun port(): Int = if (config.tls()) 2325 else 2324
 
@@ -829,7 +829,7 @@ internal class Engine(
         // The loudspeaker default holds from the ringback on; the call screen can change it.
         speaker = config.speakerDefault() && !audio.headsetConnected()
         audio.speaker(speaker)
-        state = "calling"
+        state = CallState.CALLING
         kioskRings = false
         detail = ""
         val id = callId
@@ -856,7 +856,7 @@ internal class Engine(
 
     @Synchronized
     private fun kioskRings(id: String) {
-        if (id != callId || state != "calling") return
+        if (id != callId || state != CallState.CALLING) return
         kioskRings = true
         changed()
     }
@@ -928,7 +928,7 @@ internal class Engine(
         audio.speaker(false)
         handsFree = false
         sending = false
-        state = "broadcasting"
+        state = CallState.BROADCASTING
         announcementTitle = title
         updateAnnouncementDetail()
         val id = callId
@@ -946,7 +946,7 @@ internal class Engine(
                         )
                     if (reply.optString("status") == "listening") {
                         synchronized(this) {
-                            if (id == callId && state == "broadcasting") {
+                            if (id == callId && state == CallState.BROADCASTING) {
                                 announcementPeers[target.id] = target
                                 connectAnnouncement(target, id)
                             } else notifyAnnouncementEnd(target, id)
@@ -975,7 +975,7 @@ internal class Engine(
 
     @Synchronized
     private fun announcementFailed(id: String, target: Peer, status: String) {
-        if (id != callId || state != "broadcasting") return
+        if (id != callId || state != CallState.BROADCASTING) return
         announcementPeers.remove(target.id)
         announcementStates[target.id] = status
         updateAnnouncementDetail()
@@ -1050,7 +1050,7 @@ internal class Engine(
                         wrapped = l
                         synchronized(this@Engine) {
                             if (id != callId ||
-                                state != "broadcasting" ||
+                                state != CallState.BROADCASTING ||
                                 !announcementPeers.containsKey(target.id)
                             ) {
                                 l.close()
@@ -1102,7 +1102,7 @@ internal class Engine(
 
                     fun drop() {
                         synchronized(this@Engine) {
-                            if (id != callId || state != "broadcasting") return
+                            if (id != callId || state != CallState.BROADCASTING) return
                             val l = wrapped
                             if (l != null && !announcementLinks.remove(target.id, l)) return
                             announcementFailed(id, target, msg.get(R.string.err_connection_ended))
@@ -1177,7 +1177,7 @@ internal class Engine(
         started = System.currentTimeMillis()
         detail = ""
         if (broadcast) {
-            state = "listening"
+            state = CallState.LISTENING
             arm(id, 12000, msg.get(R.string.err_announcement_not_connected))
             try {
                 audio.start(false)
@@ -1186,7 +1186,7 @@ internal class Engine(
                 return Wire.obj("status", "off")
             }
         } else {
-            state = "ringing"
+            state = CallState.RINGING
             arm(id, 45000, msg.get(R.string.msg_call_missed))
             if (caller.tls)
                 io.execute {
@@ -1217,7 +1217,7 @@ internal class Engine(
     /** Answers the ringing call; only a tap on Video answers with the camera on. */
     @Synchronized
     fun answer(withCamera: Boolean) {
-        if (state != "ringing") return
+        if (state != CallState.RINGING) return
         val p = peer!!
         if (p.tls && tls.saved(p, false).isEmpty()) {
             detail = msg.get(R.string.err_confirm_cert_first)
@@ -1231,7 +1231,7 @@ internal class Engine(
             audioFailed(e)
             return
         }
-        state = "connecting"
+        state = CallState.CONNECTING
         arm(id, 12000, msg.get(R.string.err_audio_connection_failed))
         if (withCamera) camera(true)
         changed()
@@ -1250,7 +1250,7 @@ internal class Engine(
     @Synchronized
     override fun signal(id: String, body: JSONObject, token: String, host: String?): JSONObject {
         val claims = wire.verify(token, id)
-        if (id == callId && state == "broadcasting" && claims != null) {
+        if (id == callId && state == CallState.BROADCASTING && claims != null) {
             val member = announcementPeers[claims.optString("from")]
             if (member != null) {
                 val action = body.optString("action")
@@ -1269,8 +1269,8 @@ internal class Engine(
         val action = body.optString("action")
         if (action == "answer") {
             diagnostics.event("Accept received from kiosk")
-            if (!outgoing || state != "calling") return Wire.obj("code", 409, "ok", false)
-            state = "connecting"
+            if (!outgoing || state != CallState.CALLING) return Wire.obj("code", 409, "ok", false)
+            state = CallState.CONNECTING
             arm(id, 12000, msg.get(R.string.err_audio_connection_failed))
             changed()
             io.execute { connect(current, id) }
@@ -1293,7 +1293,7 @@ internal class Engine(
             !outgoing &&
             current != null &&
             current.id == claims.optString("from") &&
-            (state == "connecting" || state == "listening") &&
+            state in setOf(CallState.CONNECTING, CallState.LISTENING) &&
             link == null
     }
 
@@ -1366,7 +1366,7 @@ internal class Engine(
     @Synchronized
     override fun attach(id: String, link: IntercomServer.Link) {
         val l = link
-        if (reconnecting && id == callId && state == "in_call" && this.link == null) {
+        if (reconnecting && id == callId && state == CallState.IN_CALL && this.link == null) {
             this.link = l
             reconnecting = false
             timeout?.cancel(false)
@@ -1376,7 +1376,10 @@ internal class Engine(
             changed()
             return
         }
-        if (id != callId || !(state == "connecting" || state == "listening") || this.link != null) {
+        if (id != callId ||
+            state !in setOf(CallState.CONNECTING, CallState.LISTENING) ||
+            this.link != null
+        ) {
             l.close()
             return
         }
@@ -1400,7 +1403,7 @@ internal class Engine(
         if (speaker && !broadcast) audio.speaker(true)
         timeout?.cancel(false)
         since = System.currentTimeMillis()
-        state = if (broadcast) "listening" else "in_call"
+        state = if (broadcast) CallState.LISTENING else CallState.IN_CALL
         if (!broadcast && !audio.microphoneAvailable)
             detail = msg.get(R.string.listen_only, audio.microphoneProblem)
         diagnostics.event("Call connected")
@@ -1435,7 +1438,7 @@ internal class Engine(
     @Synchronized
     override fun disconnected(id: String, link: IntercomServer.Link) {
         if (link !== this.link) return
-        if (resumable && id == callId && state == "in_call") linkLost(id)
+        if (resumable && id == callId && state == CallState.IN_CALL) linkLost(id)
         else endIf(id, msg.get(R.string.err_connection_ended), false)
     }
 
@@ -1454,7 +1457,7 @@ internal class Engine(
      */
     @Synchronized
     private fun linkLost(id: String) {
-        if (id != callId || state != "in_call") return
+        if (id != callId || state != CallState.IN_CALL) return
         val old = link
         link = null
         old?.close()
@@ -1477,8 +1480,8 @@ internal class Engine(
     private fun moveCall() {
         val p = peer
         if (!resumable || p == null || p.viaRelay) return
-        if (state == "in_call") linkLost(callId)
-        else if (state == "calling" || state == "ringing") startResume(callId)
+        if (state == CallState.IN_CALL) linkLost(callId)
+        else if (state in setOf(CallState.CALLING, CallState.RINGING)) startResume(callId)
     }
 
     @Synchronized
@@ -1516,12 +1519,13 @@ internal class Engine(
      */
     @Synchronized
     private fun resumeThroughRelay() {
-        if (resumable && reconnecting && state == "in_call" && relayPort() > 0 && resuming.isEmpty())
+        if (resumable && reconnecting && state == CallState.IN_CALL && relayPort() > 0 && resuming.isEmpty())
             startResume(callId)
     }
 
     private fun resumeLive(): Boolean =
-        state == "calling" || state == "ringing" || (state == "in_call" && reconnecting)
+        state in setOf(CallState.CALLING, CallState.RINGING) ||
+            (state == CallState.IN_CALL && reconnecting)
 
     /** Sends resume over the path to the kiosk there is now, and tries again until one works. */
     private fun resume(id: String) {
@@ -1603,18 +1607,18 @@ internal class Engine(
         peer = p
         diagnostics.event("Call resumed " + if (p.viaRelay) "through the relay" else "directly")
         changed()
-        if (state != "in_call") return
+        if (state != CallState.IN_CALL) return
         io.execute { connect(p, id) }
         if (peerVideo) io.execute { connectVideo(p, id) }
     }
 
     @Synchronized
     fun talk(on: Boolean) {
-        if (state != "in_call" && state != "broadcasting") return
+        if (state != CallState.IN_CALL && state != CallState.BROADCASTING) return
         sending = on && audio.microphoneAvailable
         audio.sending(sending)
         val message = Wire.obj("type", "talk", "on", sending).toString()
-        if (state == "broadcasting") {
+        if (state == CallState.BROADCASTING) {
             for (l in announcementLinks.values) l.text(message)
         } else link?.text(message)
         changed()
@@ -1634,7 +1638,7 @@ internal class Engine(
     fun telecomMute(muted: Boolean) {
         telecomMuted = muted
         diagnostics.event((if (muted) "Muted" else "Unmuted") + " through Android, state " + state)
-        if (state != "in_call") return
+        if (state != CallState.IN_CALL) return
         // Muted from outside, hands-free stays on and shows the microphone muted; unmuted, the
         // microphone opens hands-free, as a watch or the car cannot hold a talk button.
         if (muted && sending) {
@@ -1656,7 +1660,7 @@ internal class Engine(
             speaker = false
             audio.speaker(false)
         }
-        if (state == "in_call" && !handsFree && audio.microphoneAvailable) {
+        if (state == CallState.IN_CALL && !handsFree && audio.microphoneAvailable) {
             handsFree = true
             talk(!telecomMuted)
         }
@@ -1666,16 +1670,16 @@ internal class Engine(
     /** Taken on a headset, car or watch, through Telecom: as a tap on Answer, hands-free. */
     @Synchronized
     fun answerRemotely() {
-        if (state != "ringing") return
+        if (state != CallState.RINGING) return
         answeredRemotely = true
         answer(false)
-        if (state != "connecting") answeredRemotely = false
+        if (state != CallState.CONNECTING) answeredRemotely = false
     }
 
     // ---------------------------------------------------------------- video
 
     private fun videoLive(): Boolean =
-        state == "calling" || state == "ringing" || state == "connecting" || state == "in_call"
+        state in setOf(CallState.CALLING, CallState.RINGING, CallState.CONNECTING, CallState.IN_CALL)
 
     @Synchronized
     override fun allowVideo(id: String, token: String?, host: String?): Boolean {
@@ -1868,25 +1872,25 @@ internal class Engine(
     fun finish(reason: String, notify: Boolean) {
         if (!active()) return
         diagnostics.event((if (notify) "Ended locally: " else "Ended by remote or connection: ") + reason)
-        if (state == "calling") diagnostics.event("No accept confirmation received before the call ended")
+        if (state == CallState.CALLING) diagnostics.event("No accept confirmation received before the call ended")
         endedLocally = notify
         val id = callId
         val old = peer
         val oldState = state
         val missedText = msg.get(R.string.msg_call_missed)
         // Ringing ended without a tap here: the caller gave up or nobody answered in time.
-        if (oldState == "ringing" && !outgoing && !broadcast && old != null && (!notify || reason == missedText)) {
+        if (oldState == CallState.RINGING && !outgoing && !broadcast && old != null && (!notify || reason == missedText)) {
             missedPeer = old
             missed++
         }
         val oldLink = link
-        if (oldState == "broadcasting") {
+        if (oldState == CallState.BROADCASTING) {
             val all = Peer("", 2324, false)
             all.id = ""
             all.name = announcementTitle
             history.add(all, true, true, started, since, reason)
         } else history.add(old, outgoing, broadcast, started, since, reason)
-        if (oldState == "broadcasting") {
+        if (oldState == CallState.BROADCASTING) {
             for (p in announcementPeers.values) if (notify) notifyAnnouncementEnd(p, id)
             for (l in announcementLinks.values) {
                 if (notify) l.text(Wire.obj("type", "end").toString())
@@ -1895,7 +1899,7 @@ internal class Engine(
             announcementLinks.clear()
             announcementPeers.clear()
         }
-        state = "idle"
+        state = CallState.IDLE
         callId = ""
         link = null
         peer = null
@@ -1920,8 +1924,8 @@ internal class Engine(
                 try {
                     val action =
                         when (oldState) {
-                            "ringing" -> if (reason == missedText) "missed" else "decline"
-                            "calling" -> "cancel"
+                            CallState.RINGING -> if (reason == missedText) "missed" else "decline"
+                            CallState.CALLING -> "cancel"
                             else -> "hangup"
                         }
                     post(old, "/api/intercom/call/$id", Wire.obj("action", action), id)
