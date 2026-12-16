@@ -1,6 +1,8 @@
 package me.meiser79.intercomsatellite
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.PowerManager
 import android.util.Log
 import androidx.core.content.edit
@@ -51,6 +53,11 @@ internal class Engine(
     /** The sources [peers] is computed from. */
     val kiosks = KioskList { config.id() }
     val io: ExecutorService = Executors.newFixedThreadPool(4)
+    /**
+     * The checks of the kiosks, apart from [io]: a check waits up to the connect timeout for a
+     * kiosk that is not there, and a call must not wait behind it.
+     */
+    val checks: ExecutorService = Executors.newFixedThreadPool(4)
     val timer: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor()
     val diagnostics = CallDiagnostics()
     val history = CallHistory(config.prefs)
@@ -203,7 +210,7 @@ internal class Engine(
             discovery = Discovery(context!!, this).also { it.start() }
             startRelay()
             timer.scheduleWithFixedDelay(
-                { tick(Discovery.localIp().isNotEmpty()) },
+                { tick(localNetwork()) },
                 1,
                 20,
                 TimeUnit.SECONDS,
@@ -212,7 +219,7 @@ internal class Engine(
                 {
                     // mDNS finds nothing on mobile data alone.
                     val d = discovery
-                    if (d != null && Discovery.localIp().isNotEmpty()) d.again()
+                    if (d != null && localNetwork()) d.again()
                 },
                 60,
                 60,
@@ -299,7 +306,7 @@ internal class Engine(
         val at = Endpoint(p.host, p.port, p.tls)
         kiosks.found(service, Sighting(p.id, p.name, at), System.currentTimeMillis())
         reconcile()
-        peers.values.firstOrNull { it.direct == at }?.let { k -> io.execute { check(k, true, false) } }
+        peers.values.firstOrNull { it.direct == at }?.let { k -> checks.execute { check(k, true, false) } }
     }
 
     /** Android no longer sees a kiosk's service on the network. */
@@ -345,7 +352,7 @@ internal class Engine(
         val count = kiosks.relayCount()
         val moved = count != relayKiosks || shown() != before
         relayKiosks = count
-        for (p in added) io.execute { probe(p) }
+        for (p in added) checks.execute { probe(p) }
         if (moved) changed()
     }
 
@@ -355,7 +362,7 @@ internal class Engine(
 
     fun refresh() {
         if (!running) return
-        for (p in peers.values) io.execute { probe(p) }
+        for (p in peers.values) checks.execute { probe(p) }
     }
 
     /**
@@ -406,8 +413,8 @@ internal class Engine(
             }
             // A kiosk reached through the relay is asked directly on its own, as asking through the
             // relay first would answer and end the check.
-            if (p.viaRelay && direct) io.execute { check(p, true, false) }
-            else if (direct || relayed) io.execute { check(p, direct, relayed) }
+            if (p.viaRelay && direct) checks.execute { check(p, true, false) }
+            else if (direct || relayed) checks.execute { check(p, direct, relayed) }
         }
         // A paused relay comes back too when no kiosk is left to turn unreachable: started at
         // home, it paused before the gateway named any, and leaving the Wi-Fi took the kiosks
@@ -452,7 +459,7 @@ internal class Engine(
                     TimeUnit.MILLISECONDS,
                 )
             timer.execute {
-                val local = Discovery.localIp().isNotEmpty()
+                val local = localNetwork()
                 // The kiosks from the relay are asked directly too, but not through the old tunnel,
                 // which is most likely gone with the network.
                 askedDirect = 0
@@ -468,7 +475,7 @@ internal class Engine(
      * for a phone that is awake.
      */
     fun checkRelayedDirect() {
-        checkRelayedDirect(Discovery.localIp().isNotEmpty())
+        checkRelayedDirect(localNetwork())
     }
 
     /** @param local whether the phone is on a local network: Wi-Fi, Ethernet or a VPN */
@@ -590,7 +597,7 @@ internal class Engine(
         if (busy) {
             try {
                 timer.schedule(
-                    { io.execute { check(p, direct, relayed, true) } },
+                    { checks.execute { check(p, direct, relayed, true) } },
                     BUSY_RETRY_MS,
                     TimeUnit.MILLISECONDS,
                 )
@@ -719,7 +726,7 @@ internal class Engine(
             relayListChecked = list
             if (up)
                 for (p in peers.values)
-                    if (p.relayed != null && (p.viaRelay || !p.ready)) io.execute { probe(p) }
+                    if (p.relayed != null && (p.viaRelay || !p.ready)) checks.execute { probe(p) }
         }
     }
 
@@ -750,7 +757,7 @@ internal class Engine(
         config.prefs.edit { putString("pin:" + p.host + ":" + p.candidatePort, p.candidatePin) }
         p.candidatePin = ""
         p.checked = 0
-        io.execute { probe(p) }
+        checks.execute { probe(p) }
     }
 
     private fun get(p: Peer, admin: Boolean, path: String): JSONObject {
@@ -1445,7 +1452,21 @@ internal class Engine(
     // ---------------------------------------------------------------- resume
 
     /** Whether the phone is on a local network: Wi-Fi, Ethernet or a VPN. Tests set it. */
-    var localNetwork: () -> Boolean = { Discovery.localIp().isNotEmpty() }
+    var localNetwork: () -> Boolean = { onLocalNetwork() }
+
+    /**
+     * Whether the phone's default network is a Wi-Fi, Ethernet or a VPN. Not any Wi-Fi with an
+     * address: the car's Wi-Fi of Android Auto has one too, but no way home; the phone's traffic
+     * stays on mobile data there.
+     */
+    private fun onLocalNetwork(): Boolean {
+        val c = context?.getSystemService(ConnectivityManager::class.java)
+            ?: return Discovery.localIp().isNotEmpty()
+        val caps = c.getNetworkCapabilities(c.activeNetwork) ?: return false
+        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+    }
 
     /** The next try of resume, cancelled when one goes out sooner. */
     private var resumeRetry: ScheduledFuture<*>? = null
@@ -2041,6 +2062,7 @@ internal class Engine(
         encrypted?.stop()
         timer.shutdownNow()
         io.shutdown()
+        checks.shutdownNow()
         changed()
     }
 

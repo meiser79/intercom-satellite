@@ -1,5 +1,6 @@
 package me.meiser79.intercomsatellite
 
+import java.util.concurrent.ThreadPoolExecutor
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -30,6 +31,7 @@ class RegularCheckTest {
     fun tearDown() {
         engine.running = false
         engine.io.shutdownNow()
+        engine.checks.shutdownNow()
         engine.timer.shutdownNow()
     }
 
@@ -37,8 +39,11 @@ class RegularCheckTest {
         val at = Endpoint(host, 1, false)
         if (viaRelay) engine.kiosks.relayList(listOf(Sighting(host, host, at)))
         else engine.kiosks.found("ks-$host", Sighting(host, host, at), System.currentTimeMillis())
-        // Before the tunnel is up, so the check of a new kiosk does not count here.
+        // Before the tunnel is up, so the check of a new kiosk does not count here: it is done
+        // before the relay comes.
         engine.reconcile()
+        val checks = engine.checks as ThreadPoolExecutor
+        while (checks.activeCount > 0 || checks.queue.isNotEmpty()) Thread.sleep(5)
         if (viaRelay) {
             val r = mock(RelayClient::class.java)
             `when`(r.state()).thenReturn(RelayClient.State.CONNECTED)

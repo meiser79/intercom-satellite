@@ -66,6 +66,7 @@ class RelayHomeTest {
         engine.running = false
         kiosk.stop()
         engine.io.shutdownNow()
+        engine.checks.shutdownNow()
         engine.timer.shutdownNow()
     }
 

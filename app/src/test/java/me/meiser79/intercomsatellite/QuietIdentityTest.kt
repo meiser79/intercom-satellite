@@ -35,6 +35,7 @@ class QuietIdentityTest {
     @After
     fun tearDown() {
         engine.io.shutdownNow()
+        engine.checks.shutdownNow()
         engine.timer.shutdownNow()
     }
 
