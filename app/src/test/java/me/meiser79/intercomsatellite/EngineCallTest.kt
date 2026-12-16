@@ -14,8 +14,10 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import org.mockito.Mockito.atLeastOnce
 import org.mockito.Mockito.doThrow
 import org.mockito.Mockito.mock
+import org.mockito.Mockito.timeout
 import org.mockito.Mockito.verify
 import org.mockito.Mockito.`when`
 
@@ -117,6 +119,55 @@ class EngineCallTest {
         val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
         while (state != engine.state && System.nanoTime() < until) Thread.sleep(20)
         assertEquals(engine.diagnostics.report(), state, engine.state)
+    }
+
+    /**
+     * A call through the relay while its tunnel comes up again waits for it, asks for it at once,
+     * and goes out as the relay says it is up.
+     */
+    @Test
+    fun aCallThroughTheRelayWaitsForTheTunnel() {
+        val r = mock(RelayClient::class.java)
+        `when`(r.state()).thenReturn(RelayClient.State.FAILED)
+        engine.relay = r
+        target.viaRelay = true
+        engine.call(target)
+        assertFalse(invited.await(500, TimeUnit.MILLISECONDS))
+        verify(r).retrySoon()
+        assertEquals(CallState.CALLING, engine.state)
+        `when`(r.state()).thenReturn(RelayClient.State.CONNECTED)
+        // The test's kiosk listens here, with no tunnel in between.
+        target.viaRelay = false
+        engine.sendWaitingCall()
+        assertTrue(invited.await(5, TimeUnit.SECONDS))
+    }
+
+    /**
+     * A kiosk the list has at an address that no longer answers, as after leaving home, is called
+     * through the relay instead: the call waits for the tunnel, which comes back from its pause.
+     */
+    @Test
+    fun aCallWhoseKioskIsGoneTakesTheRelay() {
+        val gone = java.net.ServerSocket(0).use { it.localPort }
+        target.port = gone
+        target.adminPort = gone
+        target.direct = Endpoint("127.0.0.1", gone, false)
+        target.relayed = Endpoint("127.0.0.1", gone, false, true)
+        val r = mock(RelayClient::class.java)
+        `when`(r.state()).thenReturn(RelayClient.State.PAUSED)
+        engine.relay = r
+        engine.call(target)
+        verify(r, timeout(5000)).retrySoon()
+        // Also the check of the kiosk on its new path may ask for it.
+        verify(r, atLeastOnce()).setPaused(false)
+        assertTrue(target.viaRelay)
+        assertEquals(CallState.CALLING, engine.state)
+        `when`(r.state()).thenReturn(RelayClient.State.CONNECTED)
+        // The test's kiosk listens here, with no tunnel in between.
+        target.port = kiosk.listeningPort
+        target.viaRelay = false
+        engine.sendWaitingCall()
+        assertTrue(invited.await(5, TimeUnit.SECONDS))
     }
 
     @Test

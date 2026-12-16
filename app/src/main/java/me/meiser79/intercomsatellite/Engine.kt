@@ -781,7 +781,7 @@ internal class Engine(
     private fun post(p: Peer, path: String, body: JSONObject, id: String): JSONObject {
         val (code, text) = request(p, path, body, id)
         if (code == 403) return Wire.obj("status", "key")
-        if (code < 200 || code > 299) throw IOException("HTTP $code")
+        if (code < 200 || code > 299) throw Refused(code)
         return JSONObject(text)
     }
 
@@ -846,23 +846,92 @@ internal class Engine(
         val id = callId
         arm(id, 65000, msg.get(R.string.err_no_accept))
         changed()
-        io.execute {
-            try {
-                val body = Wire.obj("call", id, "kind", "call", "from", self(target))
-                if (videoEnabled()) body.put("video", Wire.obj("camera", camera))
-                val r = post(target, "/api/intercom/call", body, id)
-                val status = r.optString("status")
-                diagnostics.event("Invitation answered: " + reasonForDiagnostics(status))
-                if (status != "ringing" && status != "auto") endIf(id, reason(status), false)
-                else {
-                    if (status == "ringing") kioskRings(id)
-                    ringingWithVideo(target, id, r.optBoolean("video"), camera)
-                }
-            } catch (e: Exception) {
-                diagnostics.error("Sending call", e)
-                endIf(id, msg.get(R.string.err_peer_unreachable), false)
+        io.execute { invite(target, id, camera) }
+    }
+
+    /**
+     * Invites the kiosk. Through the relay while its tunnel comes up again, as after a change of
+     * network, the invitation waits for the tunnel instead of failing at once and goes out as it is
+     * up ([sendWaitingCall]); the call's own timeout ends it should the tunnel not come.
+     *
+     * @param other whether the call took the kiosk's other path already, after the first failed
+     */
+    private fun invite(target: Peer, id: String, camera: Boolean, other: Boolean = false) {
+        val r = relay
+        if (target.viaRelay && r != null && r.state() != RelayClient.State.CONNECTED) {
+            synchronized(this) {
+                if (id != callId || state != CallState.CALLING) return
+                waitingCall = Runnable { invite(target, id, camera, other) }
             }
+            diagnostics.event("Waiting for the relay")
+            // Paused at home, the relay comes back at once; during the call it does not pause
+            // again.
+            r.setPaused(false)
+            r.retrySoon()
+            // Up meanwhile, before the call waited: it goes now.
+            if (r.state() == RelayClient.State.CONNECTED) takeWaitingCall()?.run()
+            return
         }
+        try {
+            val body = Wire.obj("call", id, "kind", "call", "from", self(target))
+            if (videoEnabled()) body.put("video", Wire.obj("camera", camera))
+            val r = post(target, "/api/intercom/call", body, id)
+            val status = r.optString("status")
+            diagnostics.event("Invitation answered: " + reasonForDiagnostics(status))
+            if (status != "ringing" && status != "auto") endIf(id, reason(status), false)
+            else {
+                if (status == "ringing") kioskRings(id)
+                ringingWithVideo(target, id, r.optBoolean("video"), camera)
+            }
+        } catch (e: Exception) {
+            diagnostics.error("Sending call", e)
+            // The path the list had is gone, as after leaving home: the call takes the other.
+            if (!other && e is IOException && e !is Refused && otherPath(target)) {
+                diagnostics.event("Trying " + (if (target.viaRelay) "the relay" else "directly"))
+                return invite(target, id, camera, true)
+            }
+            endIf(id, msg.get(R.string.err_peer_unreachable), false)
+        }
+    }
+
+    /**
+     * Moves a kiosk that did not answer on its path to the other one, the relay or its address
+     * on a local network; false when there is none. Unreachable until a check or the call
+     * reaches it there, which also lets the relay take over at home after the call.
+     */
+    private fun otherPath(p: Peer): Boolean {
+        synchronized(p) {
+            val at = if (p.viaRelay) p.direct?.takeIf { localNetwork() } else p.relayed?.takeIf { relay != null }
+            if (at == null) return false
+            p.use(at)
+            p.ready = false
+            p.status = Peer.Status.UNREACHABLE
+        }
+        changed()
+        // Through a tunnel that is up already, the list shows it ready again before the call
+        // rings; a tunnel yet to come checks it as it is up.
+        try {
+            checks.execute { probe(p) }
+        } catch (stopped: RejectedExecutionException) {
+        }
+        return true
+    }
+
+    /** A kiosk answered a request with an HTTP error: it was reached, the path is fine. */
+    private class Refused(code: Int) : IOException("HTTP $code")
+
+    /** The invitation of a call made while the relay's tunnel was down, until it is up. */
+    private var waitingCall: Runnable? = null
+
+    @Synchronized
+    private fun takeWaitingCall(): Runnable? = waitingCall.also { waitingCall = null }
+
+    /** The relay changed: a call that waits for its tunnel goes out once it is up. */
+    fun sendWaitingCall() {
+        if (relay?.state() != RelayClient.State.CONNECTED) return
+        val call = takeWaitingCall() ?: return
+        diagnostics.event("Relay connected")
+        io.execute(call)
     }
 
     @Synchronized
@@ -1948,6 +2017,7 @@ internal class Engine(
         diagnostics.event((if (notify) "Ended locally: " else "Ended by remote or connection: ") + reason)
         if (state == CallState.CALLING) diagnostics.event("No accept confirmation received before the call ended")
         endedLocally = notify
+        waitingCall = null
         val id = callId
         val old = peer
         val oldState = state
@@ -2055,7 +2125,10 @@ internal class Engine(
                     relayChanged()
                     // Not under the relay's locks, which may be held here.
                     try {
-                        timer.execute { resumeThroughRelay() }
+                        timer.execute {
+                            resumeThroughRelay()
+                            sendWaitingCall()
+                        }
                     } catch (stopped: RejectedExecutionException) {
                     }
                 },

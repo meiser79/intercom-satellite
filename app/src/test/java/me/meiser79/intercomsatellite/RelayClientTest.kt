@@ -61,6 +61,9 @@ class RelayClientTest {
     @Volatile private var slug = SLUG
     @Volatile private var closeReason: String? = null
 
+    /** Whether the tunnel closes before the welcome, as Home Assistant's while the gateway is down. */
+    @Volatile private var closeAtOnce = false
+
     /** Whether the fake gateway answers the keepalive, as the gateway does since it knows it. */
     @Volatile private var pongs = true
 
@@ -199,6 +202,21 @@ class RelayClientTest {
     fun reportsAMissingGateway() {
         slug = "a0d7b954_gone"
         assertEquals(RelayClient.Problem.NO_GATEWAY, failed().problem())
+    }
+
+    /** A tunnel that closes before its welcome failed: while the gateway restarts, it is not up. */
+    @Test
+    fun aTunnelClosedBeforeTheWelcomeFailed() {
+        closeAtOnce = true
+        val c = start(HA_TOKEN, KEY)
+        await("the failure") { c.problem() == RelayClient.Problem.GATEWAY_FAILED }
+        assertTrue(c.state() != RelayClient.State.CONNECTED)
+        // While the gateway restarts the phone tries every 5 s, not 5, 10, 20.
+        assertNotNull(hellos.poll(7, TimeUnit.SECONDS))
+        assertNotNull(hellos.poll(7, TimeUnit.SECONDS))
+        assertNotNull(hellos.poll(7, TimeUnit.SECONDS))
+        closeAtOnce = false
+        await("the tunnel") { c.state() == RelayClient.State.CONNECTED }
     }
 
     @Test
@@ -398,6 +416,38 @@ class RelayClientTest {
         send(RelayClient.DATA, 2, "more")
         assertEquals("more", data(2, "more"))
         assertNull("a new connection to the app's server", accepted.poll(200, TimeUnit.MILLISECONDS))
+    }
+
+    /**
+     * Data the gateway leaves unacknowledged for 5 seconds means the tunnel stands still: a new one
+     * resumes the streams and sends the data again; acks that keep coming keep the tunnel.
+     */
+    @Test
+    fun aTunnelStandingStillIsResumed() {
+        connected()
+        assertEquals("", hellos.take().getString("resume"))
+        send(RelayClient.OPEN, 2, "10.0.0.5")
+        assertEquals(RelayClient.OPENED, next().type)
+        assertNotNull(accepted.poll(5, TimeUnit.SECONDS))
+        // Acknowledged each second: the tunnel stays.
+        var sent = 0L
+        repeat(7) {
+            send(RelayClient.DATA, 2, "tick")
+            assertEquals("tick", data(2, "tick"))
+            sent += 4
+            gateway!!.send(frame(RelayClient.ACK, 2, ByteBuffer.allocate(8).putLong(sent).array()).toByteString())
+            Thread.sleep(1_000)
+        }
+        assertNull("a new tunnel while acks came", hellos.poll(0, TimeUnit.SECONDS))
+        // Then none: after 5 seconds a new tunnel takes over.
+        resumeGot = JSONObject().put("2", sent)
+        send(RelayClient.DATA, 2, "lost")
+        assertEquals("lost", data(2, "lost"))
+        assertNull("a new tunnel too soon", hellos.poll(3, TimeUnit.SECONDS))
+        val again = hellos.poll(6, TimeUnit.SECONDS)
+        assertNotNull("no new tunnel", again)
+        assertEquals(SECRET, again!!.getString("resume"))
+        assertEquals("lost", data(2, "lost"))
     }
 
     /**
@@ -622,6 +672,10 @@ class RelayClientTest {
             }
             hello.complete(m)
             hellos.add(m)
+            if (closeAtOnce) {
+                webSocket.close(1001, null)
+                return
+            }
             if (Wire(KEY).verify(m.getString("token"), "relay") == null) {
                 webSocket.send("{\"type\":\"error\",\"message\":\"wrong intercom key\"}")
                 webSocket.close(1000, null)

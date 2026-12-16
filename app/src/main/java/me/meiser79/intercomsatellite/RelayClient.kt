@@ -174,6 +174,9 @@ internal class RelayClient(
     private val out = Any()
     private var retained = 0L
 
+    /** Under [out]: since when kept bytes wait for an ack that frees any. */
+    private var ackWaitSince = 0L
+
     /** When the tunnel there is now came up. */
     @Volatile private var upSince = 0L
 
@@ -268,6 +271,13 @@ internal class RelayClient(
             log("relay: network changed, reconnecting")
             ws.cancel()
         }
+        retryNow = true
+        synchronized(wake) { wake.notifyAll() }
+    }
+
+    /** A call waits for the tunnel: a try that waits out its pause comes at once instead. */
+    fun retrySoon() {
+        if (!running || paused || state != State.FAILED) return
         retryNow = true
         synchronized(wake) { wake.notifyAll() }
     }
@@ -414,6 +424,8 @@ internal class RelayClient(
 
     private fun run() {
         var backoff = 5_000L
+        // Since when the tunnel closes before its welcome, as while the gateway restarts.
+        var restartSince = 0L
         while (running) {
             try {
                 synchronized(wake) {
@@ -429,9 +441,11 @@ internal class RelayClient(
             if (!running) break
             set(State.CONNECTING, problem, detail)
             var wasUp = false
+            var restarting = false
             try {
                 wasUp = session()
             } catch (f: Failure) {
+                restarting = f.problem == Problem.GATEWAY_FAILED
                 log("relay: " + f.problem + " " + f.message)
                 if (!paused) set(State.FAILED, f.problem, f.message ?: "")
             } catch (e: InterruptedException) {
@@ -455,7 +469,11 @@ internal class RelayClient(
             } catch (e: InterruptedException) {
                 break
             }
-            if (!wasUp) backoff = if (retryNow) 5_000 else min(backoff * 2, 300_000)
+            // A gateway that restarts is back within a minute or so: tries every 5 s meanwhile.
+            val now = System.currentTimeMillis()
+            restartSince = if (!restarting) 0L else if (restartSince == 0L) now else restartSince
+            val soon = restarting && now - restartSince < RESTART_MS
+            if (!wasUp) backoff = if (retryNow || soon) 5_000 else min(backoff * 2, 300_000)
             retryNow = false
         }
     }
@@ -753,6 +771,7 @@ internal class RelayClient(
 
         /** The gateway closes on purpose: the close is answered, and nothing is resumed. */
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+            log("relay: the gateway closes the tunnel: $code" + (if (reason.isEmpty()) "" else " $reason"))
             webSocket.close(1000, null)
             end(null, false)
         }
@@ -768,8 +787,10 @@ internal class RelayClient(
 
         /** @param broke whether the connection broke rather than was closed */
         private fun end(why: String?, broke: Boolean) {
-            if (refused == null && welcome.count > 0 && why != null) {
-                refused = why
+            // Closed before the welcome, the tunnel never was: so Home Assistant's ends at once
+            // while the gateway restarts.
+            if (refused == null && welcome.count > 0) {
+                refused = why ?: "closed before the welcome"
                 problem = Problem.GATEWAY_FAILED
             }
             // Decided before the latches open: the relay's thread then closes the session and must
@@ -944,7 +965,13 @@ internal class RelayClient(
 
         /** The gateway's ack: what it got is no longer kept. */
         fun acked(n: Long) {
-            synchronized(out) { retained -= trim(n) }
+            synchronized(out) {
+                val freed = trim(n)
+                if (freed > 0) {
+                    retained -= freed
+                    ackWaitSince = System.currentTimeMillis()
+                }
+            }
         }
 
         /**
@@ -1068,6 +1095,7 @@ internal class RelayClient(
             if (s.done.get()) return
             if (retained + n > RETAIN) throw IOException("too much unacknowledged data")
             s.keep.addLast(b.copyOf(n))
+            if (retained == 0L) ackWaitSince = System.currentTimeMillis()
             retained += n
             val t = current
             if (t == null || !t.up || t.closed.count == 0L) return
@@ -1103,6 +1131,8 @@ internal class RelayClient(
             if (t.resumed) log("relay: tunnel resumed, $carried streams carried over")
             resumeSecret = m.optString("session").ifEmpty { null }
             lostAt = 0
+            // What waited or went again now waits for this tunnel's acks.
+            ackWaitSince = System.currentTimeMillis()
             t.up = true
         }
         // What came since the last ack is acknowledged once a second, as the gateway does: with
@@ -1110,8 +1140,14 @@ internal class RelayClient(
         Thread(
                 {
                     try {
-                        while (!t.closed.await(1, TimeUnit.SECONDS))
-                            if (current === t) for (s in streams.values) if (s.got.get() > s.ackSent) ack(s)
+                        while (!t.closed.await(1, TimeUnit.SECONDS)) {
+                            if (current !== t) continue
+                            for (s in streams.values) if (s.got.get() > s.ackSent) ack(s)
+                            if (stalled()) {
+                                log("relay: no acknowledgement from the gateway for ${STALL_MS / 1000} s, reconnecting")
+                                t.ws?.cancel()
+                            }
+                        }
                     } catch (ignored: InterruptedException) {
                     }
                 },
@@ -1120,6 +1156,15 @@ internal class RelayClient(
             .apply { isDaemon = true }
             .start()
     }
+
+    /**
+     * Whether data sent waits for an ack longer than [STALL_MS]: the tunnel stands still, as a
+     * mobile network does at times while its connection seems to stand. The gateway acknowledges
+     * once a second, so a new tunnel takes over the streams at once rather than after a ping went
+     * unanswered.
+     */
+    private fun stalled(): Boolean =
+        synchronized(out) { retained > 0 && System.currentTimeMillis() - ackWaitSince > STALL_MS }
 
     /** Tells the gateway how much of a stream arrived. */
     private fun ack(s: Stream) {
@@ -1272,11 +1317,17 @@ internal class RelayClient(
         /** Bytes sent and not yet acknowledged before a video socket's data waits. */
         private const val BACKLOG = 24L * 1024
 
+        /** How long data sent may wait for an ack before the tunnel counts as standing still. */
+        const val STALL_MS = 5_000L
+
         private val VIDEO_REQUEST = "GET /api/intercom/video/".toByteArray(Charsets.US_ASCII)
         const val RETAIN = 8 shl 20
 
         /** How long a broken tunnel's streams wait for the next one; the gateway waits 30 seconds. */
         const val RESUME_MS = 25_000L
+
+        /** How long a gateway that closes the tunnel before its welcome gets tries every 5 s. */
+        private const val RESTART_MS = 120_000L
 
         private val LATER: ScheduledExecutorService =
             Executors.newSingleThreadScheduledExecutor { r ->
