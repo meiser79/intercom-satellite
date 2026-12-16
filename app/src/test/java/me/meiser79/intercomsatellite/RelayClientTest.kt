@@ -503,6 +503,38 @@ class RelayClientTest {
         assertTrue("acked $acked", acked >= RelayClient.ACK_EVERY)
     }
 
+    /**
+     * A video socket's data waits while much is on its way, so the voice goes first; the gateway's
+     * acks let it on.
+     */
+    @Test
+    fun videoWaitsForTheGatewaysAcks() {
+        connected()
+        send(RelayClient.OPEN, 2, "10.0.0.5")
+        assertEquals(RelayClient.OPENED, next().type)
+        val request = "GET /api/intercom/video/c1 HTTP/1.1\r\n\r\n"
+        val total = request.length + 100_000
+        send(RelayClient.DATA, 2, request)
+        repeat(10) { send(RelayClient.DATA, 2, "v".repeat(10_000)) }
+
+        // The app's server echoes it; without an ack the echo stops after the backlog.
+        var got = 0
+        val quiet = System.currentTimeMillis() + 1_000
+        while (System.currentTimeMillis() < quiet) {
+            val f = frames.poll(50, TimeUnit.MILLISECONDS) ?: continue
+            if (f[0] == RelayClient.DATA) got += f.size - 5
+        }
+        assertTrue("got $got of $total without an ack", got in 1..(24 * 1024 + 32 * 1024))
+        while (got < total) {
+            val n = ByteBuffer.allocate(8).putLong(got.toLong()).array()
+            gateway!!.send(frame(RelayClient.ACK, 2, n).toByteString())
+            val f = frames.poll(5, TimeUnit.SECONDS)
+            assertNotNull("stuck at $got of $total", f)
+            if (f!![0] == RelayClient.DATA) got += f.size - 5
+        }
+        assertEquals(total, got)
+    }
+
     @Test
     fun checksTheUrl() {
         assertTrue(RelayClient.validUrl("https://ha.example.org"))

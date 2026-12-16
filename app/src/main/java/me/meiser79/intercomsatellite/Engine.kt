@@ -1009,22 +1009,33 @@ internal class Engine(
         }
     }
 
-    /** A link over an OkHttp WebSocket. */
+    /**
+     * A link over an OkHttp WebSocket. With [g722] the gateway turns its audio into G.722 in the
+     * tunnel: it goes out coded and comes in coded.
+     */
     private class SocketLink(
         private val s: WebSocket,
         private val limited: Boolean,
+        g722: Boolean = false,
         private val closed: () -> Unit = {},
     ) : IntercomServer.Link {
+        private val encoder = if (g722) G722.Encoder() else null
+        private val decoder = if (g722) G722.Decoder() else null
+
+        /** The PCM in a binary message that came in; on the socket's reading thread only. */
+        fun incoming(bytes: ByteArray): ByteArray = decoder?.decode(bytes) ?: bytes
+
         override fun text(text: String) {
             s.send(text)
         }
 
         override fun bytes(bytes: ByteArray) {
-            if (limited && s.queueSize() > Wire.FRAME_BYTES * 6L) {
+            val out = encoder?.encode(bytes) ?: bytes
+            if (limited && s.queueSize() > out.size * 6L) {
                 s.cancel()
                 return
             }
-            s.send(bytes.toByteString())
+            s.send(out.toByteString())
         }
 
         override fun close() {
@@ -1041,7 +1052,12 @@ internal class Engine(
                 p.base(false) + "/api/intercom/" + kind + "/" + id + "?token=" +
                     URLEncoder.encode(wire.token(id, config.id()), "UTF-8")
             )
+            // Through the relay the gateway can carry the voice as G.722 (G722.kt).
+            .apply { if (kind == "audio") header(G722.HEADER, G722.NAME) }
             .build()
+
+    /** Whether the gateway answered an audio socket's offer: it codes the voice as G.722. */
+    private fun g722(response: Response): Boolean = response.header(G722.HEADER) == G722.NAME
 
     private fun connectAnnouncement(target: Peer, id: String) {
         try {
@@ -1057,7 +1073,7 @@ internal class Engine(
                     }
 
                     override fun onOpen(webSocket: WebSocket, response: Response) {
-                        val l = SocketLink(webSocket, true)
+                        val l = SocketLink(webSocket, true, g722(response))
                         wrapped = l
                         synchronized(this@Engine) {
                             if (id != callId ||
@@ -1322,11 +1338,13 @@ internal class Engine(
             used.newWebSocket(
                 mediaRequest(p, "audio", id),
                 object : WebSocketListener() {
-                    var wrapped: IntercomServer.Link? = null
+                    var wrapped: SocketLink? = null
 
                     override fun onOpen(webSocket: WebSocket, response: Response) {
                         diagnostics.event("Audio WebSocket connected (HTTP " + response.code + ")")
-                        val l = SocketLink(webSocket, true) { clean() }
+                        val coded = g722(response)
+                        if (coded) diagnostics.event("Audio as G.722 through the relay")
+                        val l = SocketLink(webSocket, true, coded) { clean() }
                         wrapped = l
                         attach(id, l)
                     }
@@ -1336,7 +1354,7 @@ internal class Engine(
                     }
 
                     override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-                        wrapped?.let { message(id, it, null, bytes.toByteArray()) }
+                        wrapped?.let { message(id, it, null, it.incoming(bytes.toByteArray())) }
                     }
 
                     override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
@@ -1742,8 +1760,21 @@ internal class Engine(
                             "key" -> video.keyFrame()
                         }
                     }
+
+                    override fun wantKey() {
+                        video.keyFrame()
+                    }
+
+                    override fun bitrate(bitrate: Int) {
+                        video.bitrate(bitrate)
+                    }
                 },
+                CameraSender.quality(config.videoQuality())[3],
+                maxInFlight =
+                    if (peer?.viaRelay == true) VideoLink.RELAYED_IN_FLIGHT else VideoLink.MAX_IN_FLIGHT,
             )
+        // Each video socket starts at the chosen quality's bitrate.
+        video.bitrate(0)
         videoLink = next
         next.send(Wire.obj("type", "camera", "on", cameraOn))
         if (cameraOn) video.keyFrame()

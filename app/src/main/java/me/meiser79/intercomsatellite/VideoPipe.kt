@@ -59,6 +59,15 @@ internal class VideoPipe(private val context: Context?, private val sink: Sink) 
 
     @Synchronized fun cameraOn(): Boolean = camera != null
 
+    /** The bitrate the link asks for, 0 for the quality's; a camera started anew keeps it. */
+    private var bitrate = 0
+
+    @Synchronized
+    fun bitrate(next: Int) {
+        bitrate = next
+        camera?.bitrate(next)
+    }
+
     @Synchronized
     fun startCamera(quality: String) {
         if (camera != null) return
@@ -68,7 +77,8 @@ internal class VideoPipe(private val context: Context?, private val sink: Sink) 
                 quality,
                 cameraId,
                 rotation,
-                object : CameraSender.Events {
+                bitrate = bitrate,
+                events = object : CameraSender.Events {
                     override fun frame(frame: ByteArray) {
                         sink.frame(frame)
                     }

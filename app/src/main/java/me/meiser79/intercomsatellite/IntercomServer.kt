@@ -155,6 +155,15 @@ internal class IntercomServer(
 
     private inner class IncomingSocket(s: IHTTPSession, val id: String, val video: Boolean) :
         WebSocket(s), Link {
+        // Through the relay the gateway offers to carry the voice as G.722; NanoWSD takes the
+        // subprotocol offered in its answer, and the audio goes out coded and comes in coded
+        // (G722.kt).
+        private val g722 =
+            !video &&
+                s.headers[G722.HEADER.lowercase()]?.split(",")?.any { it.trim() == G722.NAME } == true
+        private val encoder = if (g722) G722.Encoder() else null
+        private val decoder = if (g722) G722.Decoder() else null
+
         // NanoWSD writes to the socket synchronously. Engine calls (UI thread, telecom callbacks)
         // must not do network I/O, so all writes run in order on this thread.
         private val sender =
@@ -164,6 +173,7 @@ internal class IntercomServer(
         private val queuedFrames = AtomicInteger()
 
         override fun onOpen() {
+            if (g722) listener.httpEvent("Audio as G.722 through the relay")
             if (video) listener.attachVideo(id, this) else listener.attach(id, this)
         }
 
@@ -176,7 +186,8 @@ internal class IntercomServer(
             var text: String? = null
             var bytes: ByteArray? = null
             when (frame.opCode) {
-                WebSocketFrame.OpCode.Binary -> bytes = frame.binaryPayload
+                WebSocketFrame.OpCode.Binary ->
+                    bytes = frame.binaryPayload.let { decoder?.decode(it) ?: it }
                 WebSocketFrame.OpCode.Text -> text = frame.textPayload
                 else -> return
             }
@@ -224,7 +235,7 @@ internal class IntercomServer(
             }
             enqueue {
                 try {
-                    send(bytes)
+                    send(encoder?.encode(bytes) ?: bytes)
                 } catch (e: IOException) {
                     failed()
                 } finally {

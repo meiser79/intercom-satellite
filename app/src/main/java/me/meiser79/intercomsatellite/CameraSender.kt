@@ -46,6 +46,7 @@ internal class CameraSender(
     private val cameraId: String?,
     private var rotation: Int,
     private val events: Events,
+    bitrate: Int = 0,
 ) {
     interface Events {
         /** One encoded frame, ready for the socket. */
@@ -58,6 +59,9 @@ internal class CameraSender(
     }
 
     private val quality = quality(quality)
+
+    /** The encoder's bitrate, the quality's or lower as the link asks (VideoRate). */
+    @Volatile private var bitrate = rateFor(bitrate)
     private val thread = HandlerThread("intercom-video-camera").apply { start() }
     private val encoderThread = HandlerThread("intercom-video-encode").apply { start() }
     private val gl = Handler(thread.looper)
@@ -162,6 +166,22 @@ internal class CameraSender(
             }
         }
     }
+
+    /** Sends at [next] bit/s from now on, at most the quality's; 0 for the quality's own. */
+    fun bitrate(next: Int) {
+        bitrate = rateFor(next)
+        encode.post {
+            val c = encoder ?: return@post
+            val b = Bundle()
+            b.putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, bitrate)
+            try {
+                c.setParameters(b)
+            } catch (ignored: IllegalStateException) {
+            }
+        }
+    }
+
+    private fun rateFor(next: Int): Int = if (next <= 0) quality[3] else minOf(next, quality[3])
 
     /** Stops the camera and waits briefly, so the next call can open it again. */
     fun stop() {
@@ -330,7 +350,7 @@ internal class CameraSender(
             MediaFormat.KEY_COLOR_FORMAT,
             MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface,
         )
-        format.setInteger(MediaFormat.KEY_BIT_RATE, quality[3])
+        format.setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
         format.setInteger(MediaFormat.KEY_FRAME_RATE, quality[2])
         format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
         format.setInteger(MediaFormat.KEY_PRIORITY, 0)

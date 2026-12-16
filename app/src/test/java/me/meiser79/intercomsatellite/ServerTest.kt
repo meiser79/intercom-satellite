@@ -33,6 +33,7 @@ class ServerTest {
     @Volatile private var receivedAction = ""
     @Volatile private var attached = false
     @Volatile private var identityPort = 0
+    @Volatile private var heard = 0
 
     @Before
     fun start() {
@@ -75,7 +76,10 @@ class ServerTest {
                     }
 
                     override fun message(id: String, link: IntercomServer.Link, text: String?, bytes: ByteArray?) {
-                        if (bytes != null) link.bytes(bytes) else link.text(text!!)
+                        if (bytes != null) {
+                            heard = bytes.size
+                            link.bytes(bytes)
+                        } else link.text(text!!)
                     }
 
                     override fun disconnected(id: String, link: IntercomServer.Link) {}
@@ -222,8 +226,48 @@ class ServerTest {
             )
         assertTrue(binary.await(5, TimeUnit.SECONDS))
         assertNull(failure)
+        assertEquals(2560, heard)
         assertTrue(talk.await(2, TimeUnit.SECONDS))
         assertTrue(attached)
+        socket.close(1000, "done")
+    }
+
+    /** Offered G.722 by the gateway, the phone takes it: the voice comes and goes coded, PCM inside. */
+    @Test
+    fun audioTakesTheGatewaysG722Offer() {
+        active = "audio-2"
+        val pcm = ByteArray(2560) { (it % 251).toByte() }
+        val coded = G722.Encoder().encode(pcm)
+        val back = CountDownLatch(1)
+        var answer: String? = null
+        var got = 0
+        val socket =
+            client.newWebSocket(
+                Request.Builder()
+                    .url(
+                        url(
+                            "/api/intercom/audio/audio-2?token=" +
+                                URLEncoder.encode(kiosk.token("audio-2", "kitchen"), "UTF-8")
+                        )
+                    )
+                    .header(G722.HEADER, G722.NAME)
+                    .build(),
+                object : WebSocketListener() {
+                    override fun onOpen(webSocket: WebSocket, response: Response) {
+                        answer = response.header(G722.HEADER)
+                        webSocket.send(coded.toByteString())
+                    }
+
+                    override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                        got = bytes.size
+                        back.countDown()
+                    }
+                },
+            )
+        assertTrue(back.await(5, TimeUnit.SECONDS))
+        assertEquals(G722.NAME, answer)
+        assertEquals(2560, heard)
+        assertEquals(640, got)
         socket.close(1000, "done")
     }
 

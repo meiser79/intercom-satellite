@@ -673,7 +673,6 @@ internal class RelayClient(
 
         /** This side closes it on purpose: its streams go with it. */
         @Volatile var leaving = false
-
         override fun onOpen(webSocket: WebSocket, response: Response) {
             ws = webSocket
             val hello =
@@ -742,6 +741,7 @@ internal class RelayClient(
                 OPENED -> s?.opened?.complete(true)
                 DATA ->
                     if (s != null) {
+                        s.look(s.seenIn, payload)
                         val n = s.got.addAndGet(payload.size.toLong())
                         if (n - s.ackSent >= ACK_EVERY) ack(s)
                         s.deliver(payload)
@@ -860,7 +860,9 @@ internal class RelayClient(
         fun send(type: Byte, sid: Int, b: ByteArray, off: Int, len: Int) {
             val w = ws!!
             try {
-                while (w.queueSize() > SEND_QUEUE_LIMIT) {
+                // Only data waits: an ack waiting behind this side's own data would hold up the
+                // reading of the gateway's, and with it the other direction.
+                while (type == DATA && w.queueSize() > SEND_QUEUE_LIMIT) {
                     if (closed.count == 0L) throw IOException("tunnel closed")
                     Thread.sleep(5)
                 }
@@ -890,6 +892,20 @@ internal class RelayClient(
         @Volatile private var socket: Socket? = null
         @Volatile private var peerClosed = false
         private val end = ByteArray(0)
+
+        /** A video socket, as its request says: its data waits for the voice ([waitForVoice]). */
+        @Volatile var video = false
+
+        /** The first bytes each way were looked at. */
+        val seenIn = AtomicBoolean()
+        val seenOut = AtomicBoolean()
+
+        /** Notes a video socket from the first bytes one way, the request that opens it. */
+        fun look(seen: AtomicBoolean, b: ByteArray, n: Int = b.size) {
+            if (!seen.compareAndSet(false, true)) return
+            val p = VIDEO_REQUEST
+            if (n >= p.size && p.indices.all { b[it] == p[it] }) video = true
+        }
 
         /** The local port in [sources], 0 for none. */
         @Volatile var source = 0
@@ -988,7 +1004,10 @@ internal class RelayClient(
                 while (true) {
                     val n = input.read(buf)
                     if (n < 0) break
-                    if (n > 0) sendData(this, buf, n)
+                    if (n == 0) continue
+                    look(seenOut, buf, n)
+                    if (video && !waitForVoice(this)) break
+                    sendData(this, buf, n)
                 }
             } catch (ignored: Exception) {
             }
@@ -1018,6 +1037,25 @@ internal class RelayClient(
     }
 
     // ---------------------------------------------------------------- resuming
+
+    /**
+     * Holds a video socket's data while more than [BACKLOG] sent is not yet acknowledged, so the
+     * voice goes first: the tunnel is one TCP connection, and behind video in the network's buffers
+     * the voice comes late and choppy. False when the stream ended meanwhile.
+     */
+    private fun waitForVoice(s: Stream): Boolean {
+        while (!s.done.get()) {
+            val t = current
+            if (t == null || !t.up) return true
+            if (synchronized(out) { retained } <= BACKLOG) return true
+            try {
+                Thread.sleep(5)
+            } catch (e: InterruptedException) {
+                return false
+            }
+        }
+        return false
+    }
 
     /**
      * Sends a stream's bytes. They are kept until the gateway acknowledges them, also while there
@@ -1067,6 +1105,20 @@ internal class RelayClient(
             lostAt = 0
             t.up = true
         }
+        // What came since the last ack is acknowledged once a second, as the gateway does: with
+        // acks after every few KB, a stream's rest would otherwise wait for its next data.
+        Thread(
+                {
+                    try {
+                        while (!t.closed.await(1, TimeUnit.SECONDS))
+                            if (current === t) for (s in streams.values) if (s.got.get() > s.ackSent) ack(s)
+                    } catch (ignored: InterruptedException) {
+                    }
+                },
+                "relay-acks",
+            )
+            .apply { isDaemon = true }
+            .start()
     }
 
     /** Tells the gateway how much of a stream arrived. */
@@ -1215,7 +1267,12 @@ internal class RelayClient(
          * An ack goes out after this many bytes of a stream at the latest; bytes not yet
          * acknowledged are kept up to RETAIN for resending.
          */
-        const val ACK_EVERY = 64 * 1024
+        const val ACK_EVERY = 4 * 1024
+
+        /** Bytes sent and not yet acknowledged before a video socket's data waits. */
+        private const val BACKLOG = 24L * 1024
+
+        private val VIDEO_REQUEST = "GET /api/intercom/video/".toByteArray(Charsets.US_ASCII)
         const val RETAIN = 8 shl 20
 
         /** How long a broken tunnel's streams wait for the next one; the gateway waits 30 seconds. */
