@@ -56,6 +56,22 @@ class EngineVideoTest {
         return engine.incoming(body, kioskWire.token(id, "kitchen"), "127.0.0.1")
     }
 
+    /** The loudspeaker switched off while it rang stays off when the picture opens full screen. */
+    @Test
+    fun theLoudspeakerChosenByHandOutlastsThePicture() {
+        invite("call-1", Wire.obj("camera", true))
+        engine.speakerForPicture()
+        assertTrue(engine.speaker)
+        engine.chooseSpeaker(false)
+        engine.speakerForPicture()
+        assertFalse(engine.speaker)
+        // The next call starts afresh.
+        engine.finish("ended", false)
+        invite("call-2", Wire.obj("camera", true))
+        engine.speakerForPicture()
+        assertTrue(engine.speaker)
+    }
+
     @Test
     fun identityAdvertisesVideoCalls() {
         assertTrue(engine.identity("", 0).getBoolean("video"))

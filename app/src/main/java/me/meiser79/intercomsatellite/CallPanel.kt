@@ -114,8 +114,7 @@ internal class CallPanel(
         }
         val toggleSpeaker = View.OnClickListener {
             val e = host.engine() ?: return@OnClickListener
-            e.speaker = !e.speaker
-            e.audio.speaker(e.speaker)
+            e.chooseSpeaker(!e.speaker)
             updateTalk(e)
         }
         speaker.setOnClickListener(toggleSpeaker)

@@ -77,6 +77,9 @@ internal class Engine(
     @Volatile var sending = false
     @Volatile var handsFree = false
     @Volatile var speaker = false
+
+    /** Whether the loudspeaker was switched on the call screen in this call; a picture leaves it then. */
+    @Volatile private var speakerChosen = false
     @Volatile var running = false
 
     /**
@@ -839,6 +842,7 @@ internal class Engine(
         sending = false
         // The loudspeaker default holds from the ringback on; the call screen can change it.
         speaker = config.speakerDefault() && !audio.headsetConnected()
+        speakerChosen = false
         audio.speaker(speaker)
         state = CallState.CALLING
         kioskRings = false
@@ -1005,6 +1009,7 @@ internal class Engine(
         since = 0
         started = System.currentTimeMillis()
         speaker = false
+        speakerChosen = false
         audio.speaker(false)
         handsFree = false
         sending = false
@@ -1268,6 +1273,7 @@ internal class Engine(
         handsFree = false
         sending = false
         speaker = broadcast && !audio.headsetConnected()
+        speakerChosen = false
         audio.speaker(speaker)
         since = 0
         started = System.currentTimeMillis()
@@ -1886,12 +1892,23 @@ internal class Engine(
         changed()
     }
 
-    /** A picture is watched, not held to the ear: the loudspeaker, unless a headset is in. */
+    /**
+     * A picture is watched, not held to the ear: the loudspeaker, unless a headset is in or the
+     * loudspeaker was switched by hand in this call, as while it rang.
+     */
     @Synchronized
     fun speakerForPicture() {
-        if (speaker || broadcast || audio.headsetConnected()) return
+        if (speaker || speakerChosen || broadcast || audio.headsetConnected()) return
         speaker = true
         audio.speaker(true)
+    }
+
+    /** The loudspeaker switched on the call screen; it stays so for the call. */
+    @Synchronized
+    fun chooseSpeaker(on: Boolean) {
+        speakerChosen = true
+        speaker = on
+        audio.speaker(on)
     }
 
     /** Turns this device's camera on or off in the current call. Only a tap turns it on. */
