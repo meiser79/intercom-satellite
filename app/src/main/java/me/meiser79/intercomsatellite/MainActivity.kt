@@ -93,6 +93,9 @@ internal class MainActivity : AppCompatActivity(), CallPanel.Host, KioskDialogs.
     private var pipParams = ""
     private var answerPending = false
 
+    /** Whether the notification's answer asked for the camera too. */
+    private var answerWithVideo = false
+
     /** The setup checklist gets one question per return to the app, once the intercom runs. */
     private var checklistPending = false
     private var quickStarted = false
@@ -201,6 +204,7 @@ internal class MainActivity : AppCompatActivity(), CallPanel.Host, KioskDialogs.
 
     private fun handleIntent(intent: Intent) {
         answerPending = intent.getBooleanExtra(EXTRA_ANSWER, false)
+        answerWithVideo = intent.getBooleanExtra(EXTRA_ANSWER_VIDEO, false)
         // A ringing call: over the lock screen and with the display on right away. render() sets
         // these too, but an activity that was already open, stopped behind the lock screen, would
         // never resume to render.
@@ -336,7 +340,7 @@ internal class MainActivity : AppCompatActivity(), CallPanel.Host, KioskDialogs.
             e.callId == intent.getStringExtra(EXTRA_CALL)
         ) {
             answerPending = false
-            acceptCall()
+            if (answerWithVideo) acceptVideoCall() else acceptCall()
         }
         if (quickPeer.isNotEmpty()) continueQuickCall(e)
         if (quickAnnounce.isNotEmpty()) continueQuickAnnouncement(e)
@@ -789,6 +793,7 @@ internal class MainActivity : AppCompatActivity(), CallPanel.Host, KioskDialogs.
 
     private companion object {
         const val EXTRA_ANSWER = "answer"
+        const val EXTRA_ANSWER_VIDEO = "answer_video"
         const val EXTRA_CALL = "call"
         const val EXTRA_QUICK_PEER = "quickPeer"
         const val EXTRA_QUICK_VIDEO = "quickVideo"

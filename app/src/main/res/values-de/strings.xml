@@ -320,6 +320,7 @@
     <string name="kiosk_video_call_description">Videoanruf an %1$s</string>
     <string name="kiosk_call_description">%1$s anrufen</string>
     <string name="accept_video">Mit Video annehmen</string>
+    <string name="accept_audio">Audio</string>
     <string name="camera_turn_on">Kamera einschalten</string>
     <string name="camera_turn_off">Kamera ausschalten</string>
     <string name="camera_switch">Kamera wechseln</string>

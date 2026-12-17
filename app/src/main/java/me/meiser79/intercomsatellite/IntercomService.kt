@@ -420,11 +420,15 @@ class IntercomService : Service() {
                     show,
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
                 )
+            // A video call is answered with the camera on the system's answer button, on the
+            // right, which shows a camera then; audio alone goes in the middle. Android places the
+            // call's own buttons and keeps further actions between them.
+            val video = e.peerVideo && !e.broadcast && e.cameraReady()
             val answer =
                 PendingIntent.getActivity(
                     this,
                     request + 1,
-                    Intent(show).putExtra("answer", true),
+                    Intent(show).putExtra("answer", true).putExtra("answer_video", video),
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
                 )
             val reject =
@@ -437,7 +441,7 @@ class IntercomService : Service() {
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
                 )
             val caller = caller(e)
-            val n =
+            val builder =
                 Notification.Builder(this, "calls")
                     .setSmallIcon(R.drawable.ic_notification)
                     .setContentTitle(caller.name)
@@ -448,8 +452,27 @@ class IntercomService : Service() {
                     .setFullScreenIntent(open, true)
                     .setOngoing(true)
                     .setOnlyAlertOnce(true)
-                    .setStyle(Notification.CallStyle.forIncomingCall(caller, reject, answer))
-                    .build()
+                    .setStyle(
+                        Notification.CallStyle.forIncomingCall(caller, reject, answer).setIsVideo(video)
+                    )
+            if (video) {
+                val audioOnly =
+                    PendingIntent.getActivity(
+                        this,
+                        request + 3,
+                        Intent(show).putExtra("answer", true),
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                    )
+                builder.addAction(
+                    Notification.Action.Builder(
+                            Icon.createWithResource(this, R.drawable.ic_mic),
+                            getString(R.string.accept_audio),
+                            audioOnly,
+                        )
+                        .build()
+                )
+            }
+            val n = builder.build()
             nm.notify(2, n)
             ringShown = true
             ringNotification = n
