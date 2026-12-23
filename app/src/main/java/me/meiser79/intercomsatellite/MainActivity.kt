@@ -7,6 +7,7 @@ import android.content.pm.ShortcutManager
 import android.content.res.Configuration
 import android.graphics.SurfaceTexture
 import android.media.AudioManager
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -91,6 +92,8 @@ internal class MainActivity : AppCompatActivity(), CallPanel.Host, KioskDialogs.
     private var pipSurface: Surface? = null
     private var pipSelf: SurfaceTexture? = null
     private var pipParams = ""
+    /** The window to enter on leaving the app before Android 12, when there is video. */
+    private var pipOnLeave: PictureInPictureParams? = null
     private var answerPending = false
 
     /** Whether the notification's answer asked for the camera too. */
@@ -310,11 +313,22 @@ internal class MainActivity : AppCompatActivity(), CallPanel.Host, KioskDialogs.
         val key = "$video:${width}x$height:$from"
         if (key == pipParams) return
         pipParams = key
-        val params = PictureInPictureParams.Builder().setAutoEnterEnabled(video).setSourceRectHint(from)
+        val params = PictureInPictureParams.Builder().setSourceRectHint(from)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) params.setAutoEnterEnabled(video)
         // Android takes aspect ratios between 1:2.39 and 2.39:1.
         if (width > 0 && height > 0 && width * 100 <= height * 239 && height * 100 <= width * 239)
             params.setAspectRatio(Rational(width, height))
-        setPictureInPictureParams(params.build())
+        val built = params.build()
+        setPictureInPictureParams(built)
+        pipOnLeave = if (video) built else null
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        // Android 12 enters the window by itself, from the auto-enter flag.
+        val params = pipOnLeave
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S && !pip && params != null)
+            enterPictureInPictureMode(params)
     }
 
     override fun engine(): Engine? = IntercomService.instance?.engine

@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The theme's colors before Android 12, which has no wallpaper palette: Material's tonal
+         palette of the blue #0061A4. values-v31/themes.xml leaves them out. -->
+    <color name="theme_primary">#0061A4</color>
+    <color name="theme_on_primary">#FFFFFF</color>
+    <color name="theme_primary_container">#D1E4FF</color>
+    <color name="theme_on_primary_container">#001D36</color>
+    <color name="theme_inverse_primary">#9FCAFF</color>
+    <color name="theme_secondary">#535F70</color>
+    <color name="theme_on_secondary">#FFFFFF</color>
+    <color name="theme_secondary_container">#D7E3F8</color>
+    <color name="theme_on_secondary_container">#101C2B</color>
+    <color name="theme_tertiary">#6B5778</color>
+    <color name="theme_on_tertiary">#FFFFFF</color>
+    <color name="theme_tertiary_container">#F3DAFF</color>
+    <color name="theme_on_tertiary_container">#251431</color>
+    <color name="theme_error">#BA1A1A</color>
+    <color name="theme_on_error">#FFFFFF</color>
+    <color name="theme_error_container">#FFDAD6</color>
+    <color name="theme_on_error_container">#410002</color>
+    <color name="theme_background">#FAF9FC</color>
+    <color name="theme_on_background">#1A1C1E</color>
+    <color name="theme_surface">#FAF9FC</color>
+    <color name="theme_on_surface">#1A1C1E</color>
+    <color name="theme_surface_variant">#DFE2EB</color>
+    <color name="theme_on_surface_variant">#43474E</color>
+    <color name="theme_inverse_surface">#2F3033</color>
+    <color name="theme_inverse_on_surface">#F1F0F4</color>
+    <color name="theme_outline">#73777F</color>
+    <color name="theme_outline_variant">#C3C6CF</color>
+    <color name="theme_surface_container_lowest">#FFFFFF</color>
+    <color name="theme_surface_container_low">#F4F3F7</color>
+    <color name="theme_surface_container">#EEEDF1</color>
+    <color name="theme_surface_container_high">#E8E8EB</color>
+    <color name="theme_surface_container_highest">#E2E2E6</color>
+    <color name="theme_surface_bright">#FAF9FC</color>
+    <color name="theme_surface_dim">#DADADD</color>
+</resources>

@@ -6,6 +6,7 @@ import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.view.View
 import android.widget.RemoteViews
 import androidx.core.content.edit
@@ -56,11 +57,11 @@ class KioskWidget : AppWidgetProvider() {
                 name + ", " + context.getString(status.label),
             )
             // Offline fades like a disabled button, but stays tappable: the status can lag a little.
-            view.setColorStateList(
-                R.id.widget_name,
-                "setTextColor",
-                if (offline) R.color.widget_on_surface_variant else R.color.widget_on_surface,
-            )
+            val text = if (offline) R.color.widget_on_surface_variant else R.color.widget_on_surface
+            // From Android 12 by resource, so the text follows the wallpaper's colors.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
+                view.setColorStateList(R.id.widget_name, "setTextColor", text)
+            else view.setTextColor(R.id.widget_name, context.getColor(text))
             view.setInt(
                 R.id.widget_call,
                 "setBackgroundResource",

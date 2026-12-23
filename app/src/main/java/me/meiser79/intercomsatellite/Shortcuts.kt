@@ -60,14 +60,14 @@ internal object Shortcuts {
         }
     }
 
-    /** The room icon on the system's accent color, shaped like the launcher's other icons. */
+    /** The room icon on the system's accent color (from Android 12), shaped like the launcher's other icons. */
     private fun icon(context: Context, drawable: Int): Icon {
         val size = (108 * context.resources.displayMetrics.density).roundToInt()
         val bitmap = createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
-        canvas.drawColor(context.getColor(android.R.color.system_accent1_100))
+        canvas.drawColor(context.getColor(R.color.shortcut_background))
         val glyph = AppCompatResources.getDrawable(context, drawable)!!.mutate()
-        glyph.setTint(context.getColor(android.R.color.system_accent1_700))
+        glyph.setTint(context.getColor(R.color.shortcut_foreground))
         val inset = size * 3 / 10
         glyph.setBounds(inset, inset, size - inset, size - inset)
         glyph.draw(canvas)
