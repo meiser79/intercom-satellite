@@ -1,6 +1,7 @@
 package me.meiser79.intercomsatellite
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
@@ -13,9 +14,11 @@ import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
+import androidx.annotation.RequiresApi
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
 import kotlin.math.max
@@ -58,6 +61,7 @@ internal class AudioPipe(private val context: Context, private val sink: Sink) {
     private var managed = false
     @Volatile private var speakerOn = false
     @Volatile private var earpiece = false
+    private var legacyRoute: String? = null
     private val devices =
         object : AudioDeviceCallback() {
             override fun onAudioDevicesAdded(added: Array<AudioDeviceInfo>) {
@@ -330,7 +334,9 @@ internal class AudioPipe(private val context: Context, private val sink: Sink) {
     fun headsetConnected(): Boolean = headset() != null
 
     private fun headset(): AudioDeviceInfo? {
-        val available = manager.availableCommunicationDevices
+        val available =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) manager.availableCommunicationDevices
+            else manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).toList()
         for (type in HEADSETS) available.firstOrNull { it.type == type }?.let { return it }
         return null
     }
@@ -350,19 +356,7 @@ internal class AudioPipe(private val context: Context, private val sink: Sink) {
         }
         if (!running) return
         try {
-            var target = if (speakerOn) null else headset()
-            if (target == null) {
-                val type =
-                    if (speakerOn) AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
-                    else AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
-                target = manager.availableCommunicationDevices.firstOrNull { it.type == type }
-            }
-            val current = manager.communicationDevice
-            if (target != null && (current == null || current.id != target.id)) {
-                manager.setCommunicationDevice(target)
-                diagnostics.event("Audio route: " + target.type)
-            }
-            val ear = target != null && target.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
+            val ear = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) routeTo() else routeBefore12()
             if (ear != earpiece) {
                 earpiece = ear
                 sink.routed()
@@ -370,6 +364,56 @@ internal class AudioPipe(private val context: Context, private val sink: Sink) {
         } catch (ex: RuntimeException) {
             diagnostics.error("Audio routing (optional)", ex)
         }
+    }
+
+    /** Moves the call to its device, and tells whether that is the earpiece. */
+    @RequiresApi(Build.VERSION_CODES.S)
+    private fun routeTo(): Boolean {
+        var target = if (speakerOn) null else headset()
+        if (target == null) {
+            val type =
+                if (speakerOn) AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+                else AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
+            target = manager.availableCommunicationDevices.firstOrNull { it.type == type }
+        }
+        val current = manager.communicationDevice
+        if (target != null && (current == null || current.id != target.id)) {
+            manager.setCommunicationDevice(target)
+            diagnostics.event("Audio route: " + target.type)
+        }
+        return target != null && target.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
+    }
+
+    /** Android 10 and 11 route with the speakerphone and Bluetooth SCO switches instead. */
+    @Suppress("DEPRECATION")
+    private fun routeBefore12(): Boolean {
+        val target = if (speakerOn) null else headset()
+        val sco = target?.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+        if (sco != manager.isBluetoothScoOn) {
+            if (sco) manager.startBluetoothSco() else manager.stopBluetoothSco()
+            manager.isBluetoothScoOn = sco
+        }
+        if (speakerOn != manager.isSpeakerphoneOn) manager.isSpeakerphoneOn = speakerOn
+        val route = if (speakerOn) "speaker" else target?.type?.toString() ?: "earpiece"
+        if (route != legacyRoute) {
+            legacyRoute = route
+            diagnostics.event("Audio route: $route")
+        }
+        return !speakerOn && target == null
+    }
+
+    @Suppress("DEPRECATION")
+    private fun clearRoute() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            manager.clearCommunicationDevice()
+            return
+        }
+        if (manager.isBluetoothScoOn) {
+            manager.stopBluetoothSco()
+            manager.isBluetoothScoOn = false
+        }
+        manager.isSpeakerphoneOn = false
+        legacyRoute = null
     }
 
     @Synchronized
@@ -407,7 +451,7 @@ internal class AudioPipe(private val context: Context, private val sink: Sink) {
             watchingDevices = false
         }
         if (!managed) {
-            manager.clearCommunicationDevice()
+            clearRoute()
             manager.mode = AudioManager.MODE_NORMAL
             focus?.let { manager.abandonAudioFocusRequest(it) }
         }
@@ -430,7 +474,8 @@ internal class AudioPipe(private val context: Context, private val sink: Sink) {
         const val SPEAKER = 1
         const val HEADSET = 2
 
-        /** Preferred headset routes, most specific first. */
+        /** Preferred headset routes, most specific first; Android 10 and 11 know no BLE headsets. */
+        @SuppressLint("InlinedApi")
         private val HEADSETS =
             intArrayOf(
                 AudioDeviceInfo.TYPE_BLUETOOTH_SCO,

@@ -92,4 +92,4 @@ TLS must be set the same way on the phone and the kiosk. With TLS, confirm each 
 
 Calls away from home go through your own Home Assistant, signed in with your token; the gateway takes only phones with the intercom key and lets them reach only the kiosks.
 
-Calls are not recorded and no cloud is used. Minimum supported version: Android 12.
+Calls are not recorded and no cloud is used. Minimum supported version: Android 10.

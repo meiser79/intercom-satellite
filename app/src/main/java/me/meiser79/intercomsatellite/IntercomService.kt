@@ -38,6 +38,7 @@ import androidx.car.app.notification.CarAppExtender
 import androidx.car.app.notification.CarNotificationManager
 import androidx.car.app.notification.CarPendingIntent
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import kotlin.math.max
 
@@ -152,7 +153,7 @@ class IntercomService : Service() {
         changes.addAction(Intent.ACTION_SCREEN_ON)
         changes.addAction(Intent.ACTION_TIME_CHANGED)
         changes.addAction(Intent.ACTION_TIMEZONE_CHANGED)
-        registerReceiver(availabilityChanges, changes, RECEIVER_NOT_EXPORTED)
+        ContextCompat.registerReceiver(this, availabilityChanges, changes, ContextCompat.RECEIVER_NOT_EXPORTED)
         getSharedPreferences("intercom", MODE_PRIVATE)
             .registerOnSharedPreferenceChangeListener(settingsChanges)
         main.post(availabilityTick)
@@ -235,7 +236,8 @@ class IntercomService : Service() {
     private fun foregroundTypes(): Int =
         ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or
             (if (phoneCall) ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL else 0) or
-            if (microphone)
+            // Android 10 has no microphone or camera types; there the app may use both anyway.
+            if (microphone && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or
                     if (cameraAllowed()) ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA else 0
             else 0
@@ -348,14 +350,26 @@ class IntercomService : Service() {
                 Intent(this, IntercomService::class.java).setAction(HANG_UP).putExtra("call", e.callId),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
-        return Notification.Builder(this, "active")
-            .setSmallIcon(R.drawable.ic_notification)
-            .setContentIntent(open)
-            .setOngoing(true)
-            .setCategory(Notification.CATEGORY_CALL)
-            .setStyle(Notification.CallStyle.forOngoingCall(caller(e), hangUp))
-            .build()
+        val caller = caller(e)
+        val builder =
+            Notification.Builder(this, "active")
+                .setSmallIcon(R.drawable.ic_notification)
+                .setContentIntent(open)
+                .setOngoing(true)
+                .setCategory(Notification.CATEGORY_CALL)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
+            builder.setStyle(Notification.CallStyle.forOngoingCall(caller, hangUp))
+        else
+            builder
+                .setContentTitle(caller.name)
+                .setContentText(getString(R.string.notif_call_active))
+                .addPerson(caller)
+                .addAction(action(R.drawable.ic_call_end, R.string.end_call, hangUp))
+        return builder.build()
     }
+
+    private fun action(icon: Int, label: Int, intent: PendingIntent): Notification.Action =
+        Notification.Action.Builder(Icon.createWithResource(this, icon), getString(label), intent).build()
 
     private fun ongoing(text: String): Notification {
         val open =
@@ -452,24 +466,30 @@ class IntercomService : Service() {
                     .setFullScreenIntent(open, true)
                     .setOngoing(true)
                     .setOnlyAlertOnce(true)
-                    .setStyle(
-                        Notification.CallStyle.forIncomingCall(caller, reject, answer).setIsVideo(video)
-                    )
-            if (video) {
-                val audioOnly =
+            val audioOnly =
+                if (!video) null
+                else
                     PendingIntent.getActivity(
                         this,
                         request + 3,
                         Intent(show).putExtra("answer", true),
                         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
                     )
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                builder.setStyle(
+                    Notification.CallStyle.forIncomingCall(caller, reject, answer).setIsVideo(video)
+                )
+                audioOnly?.let { builder.addAction(action(R.drawable.ic_mic, R.string.accept_audio, it)) }
+            } else {
+                // Before Android 12 the buttons are plain actions, shown in the order added.
+                builder.addPerson(caller).addAction(action(R.drawable.ic_call_end, R.string.decline, reject))
+                audioOnly?.let { builder.addAction(action(R.drawable.ic_mic, R.string.accept_audio, it)) }
                 builder.addAction(
-                    Notification.Action.Builder(
-                            Icon.createWithResource(this, R.drawable.ic_mic),
-                            getString(R.string.accept_audio),
-                            audioOnly,
-                        )
-                        .build()
+                    action(
+                        if (video) R.drawable.ic_videocam else R.drawable.ic_call,
+                        if (video) R.string.accept_video else R.string.accept_call,
+                        answer,
+                    )
                 )
             }
             val n = builder.build()
@@ -640,8 +660,11 @@ class IntercomService : Service() {
     private fun vibrate() {
         val audio = getSystemService(AudioManager::class.java)
         if (audio == null || audio.ringerMode == AudioManager.RINGER_MODE_SILENT) return
-        val v = getSystemService(VibratorManager::class.java).defaultVibrator
-        if (!v.hasVibrator()) return
+        val v =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
+                getSystemService(VibratorManager::class.java).defaultVibrator
+            else getSystemService(Vibrator::class.java)
+        if (v == null || !v.hasVibrator()) return
         vibrator = v
         v.vibrate(
             VibrationEffect.createWaveform(longArrayOf(0, 800, 800), 0),

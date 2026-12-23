@@ -10,6 +10,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.os.PowerManager
 import android.os.SystemClock
+import androidx.core.content.ContextCompat
 
 /**
  * Keeps the relay alive while the phone sleeps (docs/Relay.md in the gateway's repository,
@@ -80,7 +81,7 @@ internal class RelayWatch(private val context: Context) {
         }
 
     init {
-        context.registerReceiver(fired, IntentFilter(ACTION), Context.RECEIVER_NOT_EXPORTED)
+        ContextCompat.registerReceiver(context, fired, IntentFilter(ACTION), ContextCompat.RECEIVER_NOT_EXPORTED)
         connectivity.registerDefaultNetworkCallback(networks)
     }
 

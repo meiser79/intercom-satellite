@@ -4,7 +4,7 @@ An Android intercom for [Kiosk Satellite](https://github.com/jxlarrea/kiosk-sate
 
 Intercom Satellite is an independent companion and not affiliated with Kiosk Satellite.
 
-Calls stay on your local network: no cloud and no account, and nothing is recorded. Away from home, calls can go through your own Home Assistant with the [Intercom Gateway for Kiosk Satellite](https://github.com/meiser79/intercom-gateway). Android 12 or later.
+Calls stay on your local network: no cloud and no account, and nothing is recorded. Away from home, calls can go through your own Home Assistant with the [Intercom Gateway for Kiosk Satellite](https://github.com/meiser79/intercom-gateway). Android 10 or later.
 
 ## Screenshots
 
