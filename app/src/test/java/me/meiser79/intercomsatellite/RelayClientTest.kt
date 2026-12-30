@@ -76,6 +76,11 @@ class RelayClientTest {
 
     /** The ports the app's server saw connections come from. */
     private val accepted: BlockingQueue<Int> = LinkedBlockingQueue()
+    /** What the phone told the gateway of its baby monitor. */
+    private val monitors: BlockingQueue<JSONObject> = LinkedBlockingQueue()
+    /** The phone's baby monitor server: it only counts who connects. */
+    private lateinit var monitorServer: ServerSocket
+    private val monitorAccepted: BlockingQueue<Int> = LinkedBlockingQueue()
 
     @Before
     fun setUp() {
@@ -108,12 +113,25 @@ class RelayClientTest {
         }
         echo.isDaemon = true
         echo.start()
+        monitorServer = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
+        Thread {
+                while (!monitorServer.isClosed) {
+                    try {
+                        monitorAccepted.offer(monitorServer.accept().port)
+                    } catch (e: IOException) {
+                        return@Thread
+                    }
+                }
+            }
+            .apply { isDaemon = true }
+            .start()
     }
 
     @After
     fun tearDown() {
         client?.stop()
         appServer.close()
+        monitorServer.close()
         server.shutdown()
     }
 
@@ -132,6 +150,7 @@ class RelayClientTest {
                 slug,
                 {},
                 {},
+                monitorServer.localPort,
             )
         client = c
         c.start()
@@ -277,6 +296,48 @@ class RelayClientTest {
         send(RelayClient.CLOSE, 2, "")
         await("the stream to be forgotten") { c.sourceOf(port).isEmpty() }
         assertEquals("", c.sourceOf(1))
+    }
+
+    /**
+     * The phone sends a room away from home: the gateway hears of it with the tunnel, a listener's
+     * stream marked for the baby monitor reaches the phone's baby monitor server, and stopping is
+     * told too.
+     */
+    @Test
+    fun carriesTheBabyMonitor() {
+        val c = start(HA_TOKEN, KEY)
+        c.monitor(true, true)
+        await("the tunnel") { c.state() == RelayClient.State.CONNECTED }
+        val on = monitors.poll(5, TimeUnit.SECONDS)
+        assertNotNull(on)
+        assertTrue(on!!.getBoolean("on") && on.getBoolean("tls"))
+        assertEquals(MonitorServer.VERSION, on.optString("version"))
+
+        send(RelayClient.OPEN, 2, "10.0.0.5 babymonitor")
+        assertEquals(RelayClient.OPENED, next().type)
+        assertNotNull(monitorAccepted.poll(5, TimeUnit.SECONDS))
+        assertTrue(accepted.isEmpty())
+        send(RelayClient.CLOSE, 2, "")
+
+        c.monitor(false, false)
+        val off = monitors.poll(5, TimeUnit.SECONDS)
+        assertNotNull(off)
+        assertFalse(off!!.getBoolean("on"))
+    }
+
+    /**
+     * A resumed tunnel is told that the phone does not send, as sending may have stopped while the
+     * tunnel was away, when the gateway could not hear of it; a new tunnel needs no word.
+     */
+    @Test
+    fun aResumedTunnelHearsThatNoRoomIsSent() {
+        val c = connected()
+        assertNull(monitors.poll(300, TimeUnit.MILLISECONDS))
+        resumeGot = JSONObject()
+        c.reconnect()
+        val off = monitors.poll(10, TimeUnit.SECONDS)
+        assertNotNull(off)
+        assertFalse(off!!.getBoolean("on"))
     }
 
     /** The phone calling a kiosk: an HTTP request on the tunnel's sockets goes into the tunnel. */
@@ -668,6 +729,10 @@ class RelayClientTest {
             val m = JSONObject(text)
             if (m.optString("type") == "ping") {
                 if (pongs) webSocket.send("{\"type\":\"pong\"}")
+                return
+            }
+            if (m.optString("type") == "monitor") {
+                monitors.add(m)
                 return
             }
             hello.complete(m)

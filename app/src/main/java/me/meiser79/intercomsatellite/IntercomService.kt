@@ -220,6 +220,10 @@ class IntercomService : Service() {
                 engine?.monitor?.stop()
                 return START_NOT_STICKY
             }
+            STOP_SENDING -> {
+                engine?.sender?.stop()
+                return START_NOT_STICKY
+            }
             SILENCE -> {
                 engine?.monitor?.silence()
                 return START_NOT_STICKY
@@ -339,7 +343,7 @@ class IntercomService : Service() {
     private fun ongoingId(e: Engine?): Int =
         when {
             callShown(e) -> CALL_NOTIFICATION
-            e != null && e.monitor.running() && !e.active() -> MONITOR_NOTIFICATION
+            e != null && (e.monitor.running() || e.sender.running) && !e.active() -> MONITOR_NOTIFICATION
             else -> 1
         }
 
@@ -351,7 +355,9 @@ class IntercomService : Service() {
             foreground(ongoing(text))
             return
         }
-        val key = (if (call) "call " else "") + text + " " + monitorLevel(e) + " " + e.monitor.always
+        val key =
+            (if (call) "call " else "") + text + " " + monitorLevel(e) + " " + e.monitor.always + " " +
+                e.sender.running + e.sender.listeners + e.sender.sound
         if (key == shownOngoing) return
         if (SystemClock.elapsedRealtime() - shownAt < NOTIFY_GAP_MS) {
             updateLater()
@@ -425,6 +431,7 @@ class IntercomService : Service() {
         val e = engine
         // The baby monitor shows itself, unless a call runs; a call's text comes first.
         if (e != null && e.monitor.running() && !e.active()) return monitorOngoing(e)
+        if (e != null && e.sender.running && !e.active()) return senderOngoing(e)
         // During the baby monitor the notification opens it, and its button stops it, not the intercom.
         val monitor = engine?.monitor?.running() == true
         val open =
@@ -457,6 +464,36 @@ class IntercomService : Service() {
                     )
                     .build()
             )
+            .build()
+    }
+
+    /**
+     * This phone sending its room: how many listen and whether the room makes a sound, with a
+     * button to stop.
+     */
+    private fun senderOngoing(e: Engine): Notification {
+        val s = e.sender
+        val stop =
+            PendingIntent.getService(
+                this,
+                14,
+                Intent(this, IntercomService::class.java).setAction(STOP_SENDING),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+        val text =
+            when {
+                s.listeners == 0 -> getString(R.string.send_monitor_nobody)
+                s.sound -> resources.getQuantityString(R.plurals.send_monitor_sound, s.listeners, s.listeners)
+                else -> resources.getQuantityString(R.plurals.send_monitor_listening, s.listeners, s.listeners)
+            }
+        return Notification.Builder(this, MONITOR)
+            .setSmallIcon(R.drawable.ic_pacifier)
+            .setContentTitle(getString(R.string.send_monitor_title))
+            .setContentText(text)
+            .setContentIntent(openApp(24))
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .addAction(action(R.drawable.ic_call_end, R.string.monitor_stop, stop))
             .build()
     }
 
@@ -633,7 +670,7 @@ class IntercomService : Service() {
         monitorWidget = MonitorWidget.refresh(this, monitorWidget)
         syncProximity(e)
         syncButtons(e)
-        if (!e.active() && !e.monitor.talking && microphone) {
+        if (!e.active() && !e.monitor.talking && !e.sender.running && microphone) {
             microphone = false
             foreground(ongoing(getString(R.string.notif_reachable)))
         } else postOngoing(e)
@@ -1118,6 +1155,7 @@ class IntercomService : Service() {
         const val DISMISS = "dismiss"
         const val RELOAD = "reload"
         const val STOP_MONITOR = "stopMonitor"
+        const val STOP_SENDING = "stopSending"
         const val MONITOR_ALWAYS = "monitorAlways"
         const val SILENCE = "silence"
         private const val CALL_WAKE_MAX_MS = 4 * 60 * 60 * 1000L

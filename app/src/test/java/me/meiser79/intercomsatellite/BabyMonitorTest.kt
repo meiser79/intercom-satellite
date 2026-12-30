@@ -289,6 +289,13 @@ class BabyMonitorTest {
     }
 
     @Test
+    fun aProbeAskedTooOftenKeepsTheLastAnswer() {
+        peer.babyMonitor = BabyMonitor.Probe.AVAILABLE
+        server.enqueue(MockResponse().setResponseCode(429))
+        assertEquals(BabyMonitor.Probe.AVAILABLE, monitor.probe(peer))
+    }
+
+    @Test
     fun throughTheRelayTheRoomComesAsG722() {
         monitor.stop()
         monitor =

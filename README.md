@@ -54,6 +54,11 @@ The kiosks in the screenshots are simulated, and the pictures are drawings.
 - A call carries on when the phone leaves the Wi-Fi: it shows *Reconnecting …* for a moment and comes back through Home Assistant. This needs Kiosk Satellite 2026.12.5 or later on the kiosk.
 - The home screen shows *Via Home Assistant* in place of the phone's address, and Settings shows the connection's status.
 
+**Baby monitor**
+- Listen to a kiosk's room with the [Intercom Baby Monitor](https://github.com/meiser79/intercom-babymonitor) plugin, without an intercom call: the first entry of the kiosk's menu, the room plays only when it makes a sound, talk back while held, an alarm when the room can no longer be heard, at home and through the relay.
+- A notification with the room's level, and a home-screen widget for one kiosk.
+- *Send as baby monitor* on the main screen leaves this phone in a room as the baby monitor at home: other phones with the app and kiosks with the plugin listen to it.
+
 **Quiet times**
 - Do not disturb, open-ended or for 30 minutes, two hours or until tomorrow morning.
 - Weekly quiet hours, also across midnight, with kiosks that may still ring.

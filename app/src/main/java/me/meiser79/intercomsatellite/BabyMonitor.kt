@@ -1,5 +1,6 @@
 package me.meiser79.intercomsatellite
 
+import android.util.Log
 import java.net.Proxy
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ScheduledExecutorService
@@ -38,6 +39,8 @@ internal class BabyMonitor(
     private val lostAlarmMs: Long = LOST_ALARM_MS,
     /** Sockets into the relay's tunnel while it is up, for a kiosk reached through it. */
     private val relay: () -> SocketFactory? = { null },
+    /** Whether the phone is on a local network: a kiosk at home is not tried over mobile data. */
+    private val local: () -> Boolean = { true },
 ) {
     /** The room's sound and talking back, on the phone's audio. */
     interface Audio {
@@ -128,14 +131,25 @@ internal class BabyMonitor(
 
     /** Asks a kiosk whether its plugin listens, with this phone's key. Blocks for up to a few seconds. */
     fun probe(p: Peer): Probe {
+        // A plugin set to the other encryption fails the handshake, or lets it hang until the
+        // timeout: it is asked the other way at the same time, and shown as such rather than as
+        // missing.
+        val other = java.util.concurrent.CompletableFuture.supplyAsync { identity(p, !config.tls()) }
         return try {
-            identity(p, config.tls())
+            identity(p, config.tls()).also { other.cancel(true) }
         } catch (e: Exception) {
-            // A plugin set to the other encryption fails the handshake: asked the other way, it
-            // answers, and is shown as such rather than as missing.
+            // Asked too often, such as by two checks at once or, through the relay, with other
+            // listeners from the same address: it is there, and what it answered last stays.
+            if (e is Status && e.code == 429) {
+                other.cancel(true)
+                return p.babyMonitor
+            }
             try {
-                identity(p, !config.tls())
+                other.get(PROBE_MS + 500, TimeUnit.MILLISECONDS)
                 Probe.OTHER_TLS
+            } catch (e: java.util.concurrent.ExecutionException) {
+                // Any answer over HTTP says it is there that way, also one asked too often.
+                if (e.cause is Status) Probe.OTHER_TLS else Probe.NONE
             } catch (e: Exception) {
                 Probe.NONE
             }
@@ -171,6 +185,7 @@ internal class BabyMonitor(
         generation++
         retry?.cancel(false)
         lostAlarm?.cancel(false)
+        moving = false
         talk(false)
         socket?.close(1000, "stopped")
         socket = null
@@ -250,11 +265,14 @@ internal class BabyMonitor(
     private fun identity(p: Peer, secure: Boolean): Probe {
         val quick = client(p, secure).newBuilder().callTimeout(PROBE_MS, TimeUnit.MILLISECONDS).build()
         quick.newCall(Request.Builder().url(base(p, secure) + "/babymonitor/identity").build()).execute().use { r ->
-            if (r.code != 200) throw java.io.IOException("HTTP " + r.code)
+            if (r.code != 200) throw Status(r.code)
             val key = JSONObject(r.body!!.string()).optString("key")
             return if (key == Wire.fingerprint(config.key())) Probe.AVAILABLE else Probe.OTHER_KEY
         }
     }
+
+    /** The plugin answered, but not with its identity. */
+    private class Status(val code: Int) : java.io.IOException("HTTP $code")
 
     /** With TLS as the app is set for calls, as the plugin's Encrypt is set. */
     private fun base(p: Peer, secure: Boolean = config.tls()): String =
@@ -276,9 +294,11 @@ internal class BabyMonitor(
     private fun connect() {
         val p = peer ?: return
         val gen = ++generation
+        triedTo = target(p)
         val url = base(p) + "/babymonitor/listen?token=" + wire.token(Wire.MONITOR, config.id())
         val client =
             try {
+                if (!p.viaRelay && !local()) throw java.io.IOException("no local network")
                 client(p)
             } catch (e: java.io.IOException) {
                 // Not reachable now: tried again as a broken link is.
@@ -338,10 +358,13 @@ internal class BabyMonitor(
         if (gen != generation) return
         encoder = if (g722) G722.Encoder() else null
         decoder = if (g722) G722.Decoder() else null
+        peer?.let { linkedTo = target(it) }
+        Log.i(TAG, "linked to $linkedTo" + if (g722) " (G.722)" else "")
         linked = true
         everLinked = true
         lostAlarm?.cancel(false)
         lostAlarm = null
+        moving = false
         sendGate()
         socket?.send(Wire.obj("type", "levels", "on", levels).toString())
         changed()
@@ -398,30 +421,108 @@ internal class BabyMonitor(
         generation++
         socket = null
         val was = linked
+        if (was) Log.i(TAG, (if (closedByPlugin) "the sender stopped: " else "lost the link to ") + linkedTo)
         linked = false
         if (talking) talk(false)
         if (gateOpen) gate(false)
         if (everLinked) {
             if (closedByPlugin) raise(msg.get(R.string.monitor_alarm_stopped, name()))
-            else if (was && lostAlarm == null) {
-                lostAlarm =
-                    schedule(lostAlarmMs) {
-                        synchronized(this) {
-                            lostAlarm = null
-                            if (peer != null && !linked) raise(msg.get(R.string.monitor_alarm_lost, name()))
-                            changed()
-                        }
-                    }
-            }
+            else if (was && lostAlarm == null) lostAlarm(lostAlarmMs)
         }
         retry?.cancel(false)
         retry = schedule(retryMs) { synchronized(this) { if (peer != null && socket == null) connect() } }
         changed()
     }
 
-    /** Tries again at once, as when the phone's network changed. */
+    /** The alarm for a link that stays lost, in [ms]; one at a time. */
+    private fun lostAlarm(ms: Long) {
+        lostAlarm?.cancel(false)
+        lostAlarm =
+            schedule(ms) {
+                synchronized(this) {
+                    lostAlarm = null
+                    moving = false
+                    if (peer != null && !linked) raise(msg.get(R.string.monitor_alarm_lost, name()))
+                    changed()
+                }
+            }
+    }
+
+    /**
+     * The phone's own network changed and the room has no new way yet: the alarm waits for one,
+     * at most [MOVING_MS], and then gives the room [lostAlarmMs] as for any lost link.
+     */
+    private var moving = false
+
+    /** Where the link goes while it is up, and where the last try went: the address, port and way. */
+    private var linkedTo = ""
+    private var triedTo = ""
+
+    private fun target(p: Peer): String = base(p) + (if (p.viaRelay) " relay" else "")
+
+    /**
+     * The room listened to is reached another way now, or by another entry of the list: a phone
+     * that sends left the home network, and the gateway stands in for it. The link goes there at
+     * once rather than wait for the old one to break, which may take long; nothing sounds.
+     */
     @Synchronized
-    fun reconnectNow() {
+    fun follow(now: Peer?) {
+        val p = peer ?: return
+        if (now == null || now.id != p.id) return
+        peer = now
+        val to = target(now)
+        // Only a new way: a room that cannot be reached is tried again as before, not on every change.
+        if (to == (if (linked) linkedTo else triedTo)) return
+        Log.i(TAG, "following the room to $to" + if (linked) " from $linkedTo" else "")
+        if (moving && !linked) {
+            // A new way after the phone's network changed: the room's time starts now.
+            moving = false
+            lostAlarm(lostAlarmMs)
+        }
+        generation++
+        socket?.cancel()
+        socket = null
+        if (linked) {
+            linked = false
+            if (talking) talk(false)
+            if (gateOpen) gate(false)
+            // The room's time runs from here, as for a link that broke: the new way may fail too.
+            if (lostAlarm == null) lostAlarm(lostAlarmMs)
+        }
+        retry?.cancel(false)
+        connect()
+        changed()
+    }
+
+    /**
+     * The phone's default network changed, e.g. it left the Wi-Fi. A link up still goes over the
+     * old network, and with mobile data kept up next to the Wi-Fi it may hang on there until its
+     * pings miss: it goes at once, without a sound, and the monitor tries again. The time the phone
+     * takes to find a new way to the room, such as the relay over mobile data, does not count
+     * toward the alarm.
+     */
+    @Synchronized
+    fun networkChanged() {
+        if (peer == null) return
+        val was = linked
+        if (was) {
+            generation++
+            linked = false
+            if (talking) talk(false)
+            if (gateOpen) gate(false)
+        }
+        // Also a link the switch broke a moment before: Wi-Fi switched off ends it at once.
+        if (was || lostAlarm != null || moving) {
+            moving = true
+            lostAlarm(MOVING_MS)
+            changed()
+        }
+        reconnectNow()
+    }
+
+    /** Tries again at once. */
+    @Synchronized
+    private fun reconnectNow() {
         if (peer == null || linked) return
         retry?.cancel(false)
         socket?.cancel()
@@ -470,7 +571,15 @@ internal class BabyMonitor(
         /** How long a broken link may stay broken before the alarm sounds. */
         const val LOST_ALARM_MS = 20_000L
 
+        /**
+         * How long the phone's own network change may leave the room without a new way before
+         * the alarm sounds; the relay comes up within seconds.
+         */
+        const val MOVING_MS = 60_000L
+
         /** How long after a lost link the monitor tries again. */
+        /** The baby monitor's lines in logcat. */
+        const val TAG = "IntercomMonitor"
         const val RETRY_MS = 5_000L
 
         /** How long the room must have been quiet for a sound to alert. */

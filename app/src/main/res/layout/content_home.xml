@@ -66,6 +66,14 @@
                 android:orientation="vertical">
 
                 <com.google.android.material.materialswitch.MaterialSwitch
+                    android:id="@+id/switch_send_monitor"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:minHeight="40dp"
+                    android:text="@string/send_monitor_title"
+                    android:textAppearance="?attr/textAppearanceBodyMedium" />
+
+                <com.google.android.material.materialswitch.MaterialSwitch
                     android:id="@+id/switch_dnd"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"

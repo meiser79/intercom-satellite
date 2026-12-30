@@ -411,6 +411,17 @@
     <string name="notif_monitor_waiting">Babyphone: %s · nicht verbunden</string>
     <string name="notif_monitor_alert">Geräusche in %s</string>
     <string name="channel_monitor_alarm">Babyphone-Alarm</string>
+    <string name="send_monitor_title">Als Babyphone senden</string>
+    <string name="send_monitor_nobody">Noch hört niemand zu.</string>
+    <string name="send_monitor_failed">Das Babyphone konnte nicht starten: %s</string>
+    <plurals name="send_monitor_listening">
+        <item quantity="one">%d hört zu</item>
+        <item quantity="other">%d hören zu</item>
+    </plurals>
+    <plurals name="send_monitor_sound">
+        <item quantity="one">Geräusche im Zimmer · %d hört zu</item>
+        <item quantity="other">Geräusche im Zimmer · %d hören zu</item>
+    </plurals>
     <string name="channel_monitor">Babyphone</string>
     <string name="channel_monitor_description">Zeigt an, solange das Babyphone zuhört: Zustand und Pegel des Zimmers.</string>
     <string name="channel_monitor_alert">Babyphone-Geräusche</string>

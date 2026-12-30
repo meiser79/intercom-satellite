@@ -63,6 +63,7 @@ import org.json.JSONObject
  *
  * @param base Home Assistant's external URL, e.g. https://ha.example.org
  * @param localPort the app's intercom server, where the kiosks' calls go
+ * @param monitorPort the app's baby monitor server, where listeners go while the phone sends
  * @param helloToken a fresh intercom token for the call id "relay"
  */
 internal class RelayClient(
@@ -77,7 +78,25 @@ internal class RelayClient(
     slug: String?,
     private val listener: Listener,
     private val log: (String) -> Unit,
+    private val monitorPort: Int = MonitorServer.PORT,
 ) {
+    /**
+     * While the phone sends a room as a baby monitor, what the gateway is told: it opens a port
+     * for it on the home network and announces it, so kiosks and phones there listen as to a
+     * kiosk's plugin. Null while the phone sends nothing.
+     */
+    @Volatile private var monitoring: JSONObject? = null
+
+    /** The phone sends a room as a baby monitor, with TLS or without, or stopped. */
+    fun monitor(on: Boolean, tls: Boolean) {
+        val m =
+            if (on) Wire.obj("type", "monitor", "on", true, "tls", tls, "version", MonitorServer.VERSION)
+            else null
+        monitoring = m
+        val t = current ?: return
+        if (t.up) t.ws?.send((m ?: Wire.obj("type", "monitor", "on", false)).toString())
+    }
+
     enum class State {
         OFF,
         /** At home: the kiosks are reached directly, the tunnel waits. */
@@ -815,7 +834,10 @@ internal class RelayClient(
          *
          * @param from the kiosk's address, as the gateway names it
          */
-        private fun incoming(sid: Int, from: String) {
+        private fun incoming(sid: Int, opened: String) {
+            // "<address> babymonitor" for a listener of the phone's baby monitor, at port M.
+            val monitor = opened.endsWith(" babymonitor")
+            val from = opened.removeSuffix(" babymonitor")
             if (sid % 2 != 0 || streams.containsKey(sid) || streams.size >= MAX_STREAMS) {
                 sendQuiet(CLOSE, sid, ByteArray(0))
                 return
@@ -826,7 +848,7 @@ internal class RelayClient(
                 pool.execute {
                     val c = Socket()
                     try {
-                        c.connect(InetSocketAddress("127.0.0.1", localPort), 3000)
+                        c.connect(InetSocketAddress("127.0.0.1", if (monitor) monitorPort else localPort), 3000)
                         // Known before the kiosk's request can arrive, which waits for the opened.
                         s.source = c.localPort
                         sources[s.source] = from
@@ -1135,6 +1157,11 @@ internal class RelayClient(
             ackWaitSince = System.currentTimeMillis()
             t.up = true
         }
+        // A new tunnel knows nothing of the baby monitor yet; a resumed one is told again, as
+        // it may have changed meanwhile, also that it stopped while the tunnel was away.
+        val m = monitoring
+        if (m != null) t.ws?.send(m.toString())
+        else if (t.resumed) t.ws?.send(Wire.obj("type", "monitor", "on", false).toString())
         // What came since the last ack is acknowledged once a second, as the gateway does: with
         // acks after every few KB, a stream's rest would otherwise wait for its next data.
         Thread(

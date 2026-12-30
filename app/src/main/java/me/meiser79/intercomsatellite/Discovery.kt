@@ -15,6 +15,7 @@ internal class Discovery(c: Context, private val engine: Engine) {
     private var registration: NsdManager.RegistrationListener? = null
     private var discovery: NsdManager.DiscoveryListener? = null
     private var gateway: NsdManager.DiscoveryListener? = null
+    private var monitors: NsdManager.DiscoveryListener? = null
     private val queue = ArrayDeque<NsdServiceInfo>()
 
     /** Services seen on the network, by name, resolved again now and then. */
@@ -84,6 +85,33 @@ internal class Discovery(c: Context, private val engine: Engine) {
             }
         gateway = gateways
         nsd.discoverServices("_intercom-gw._tcp.", NsdManager.PROTOCOL_DNS_SD, gateways)
+        // The baby monitors: the kiosks' plugins, phones that send, and the gateway for a phone
+        // that sends away from home. Kiosks in the list find their room's port here by its name.
+        val rooms =
+            object : Listener() {
+                override fun onServiceLost(i: NsdServiceInfo) {
+                    synchronized(this@Discovery) { known.remove(BM + i.serviceName) }
+                    if (!stopped) engine.monitorLost(i.serviceName)
+                    sameKiosk(i)
+                }
+
+                override fun onServiceFound(i: NsdServiceInfo) {
+                    synchronized(this@Discovery) { known[BM + i.serviceName] = i }
+                    enqueue(i)
+                    sameKiosk(i)
+                }
+            }
+        monitors = rooms
+        nsd.discoverServices(MonitorSender.SERVICE, NsdManager.PROTOCOL_DNS_SD, rooms)
+    }
+
+    /**
+     * The gateway announces a kiosk's baby monitor as "bm-<id>" next to its kiosk as "ks-<id>",
+     * the name the kiosk has at home too. Android reports the new "bm-" name, not the kiosk's
+     * known one, so the kiosk is resolved again as the gateway takes it over or gives it back.
+     */
+    private fun sameKiosk(i: NsdServiceInfo) {
+        if (i.serviceName.startsWith("bm-")) again("ks-" + i.serviceName.removePrefix("bm-"))
     }
 
     /** A discovery listener that leaves out what it is not told. */
@@ -150,7 +178,11 @@ internal class Discovery(c: Context, private val engine: Engine) {
                         val p = Peer(host.hostAddress!!, i.port, "1" == attr(i, "tls"))
                         p.id = attr(i, "id")
                         p.name = attr(i, "name")
-                        engine.found(i.serviceName, p)
+                        if (i.serviceType.contains("_intercom-bm")) {
+                            // The room's name, as the service name may be cut or made unique.
+                            val name = attr(i, "name").ifEmpty { i.serviceName }
+                            if (name != engine.config.name()) engine.monitorFound(i.serviceName, name, host.hostAddress!!, i.port)
+                        } else engine.found(i.serviceName, p)
                     }
                 }
             }
@@ -200,12 +232,19 @@ internal class Discovery(c: Context, private val engine: Engine) {
         } catch (ignored: Exception) {
         }
         try {
+            monitors?.let { nsd.stopServiceDiscovery(it) }
+        } catch (ignored: Exception) {
+        }
+        try {
             registration?.let { nsd.unregisterService(it) }
         } catch (ignored: Exception) {
         }
     }
 
     companion object {
+        /** Keeps the baby monitors apart from the kiosks among the services seen. */
+        private const val BM = "bm:"
+
         /** How long a resolve may take; a kiosk on the same network answers within a second. */
         const val RESOLVE_TIMEOUT_MS = 10000L
 

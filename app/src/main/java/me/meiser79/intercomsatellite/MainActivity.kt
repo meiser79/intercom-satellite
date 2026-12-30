@@ -3,6 +3,7 @@ package me.meiser79.intercomsatellite
 import android.Manifest
 import android.app.PictureInPictureParams
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ShortcutManager
 import android.content.res.Configuration
 import android.graphics.SurfaceTexture
@@ -78,6 +79,7 @@ internal class MainActivity : AppCompatActivity(), CallPanel.Host, KioskDialogs.
     private lateinit var btnAnnounce: MaterialButton
     private lateinit var btnAddKiosk: MaterialButton
     private lateinit var switchDnd: MaterialSwitch
+    private lateinit var switchSendMonitor: MaterialSwitch
     private lateinit var dndGroup: View
     private lateinit var cardEmpty: View
     private lateinit var actions: View
@@ -183,6 +185,7 @@ internal class MainActivity : AppCompatActivity(), CallPanel.Host, KioskDialogs.
         btnEnable = homeContent.findViewById(R.id.btn_enable)
         dndGroup = homeContent.findViewById(R.id.dnd_group)
         switchDnd = homeContent.findViewById(R.id.switch_dnd)
+        switchSendMonitor = homeContent.findViewById(R.id.switch_send_monitor)
         dndUntil = homeContent.findViewById(R.id.dnd_until)
         btnSnooze = homeContent.findViewById(R.id.btn_snooze)
         textError = homeContent.findViewById(R.id.text_error)
@@ -567,6 +570,9 @@ internal class MainActivity : AppCompatActivity(), CallPanel.Host, KioskDialogs.
         }
 
         dndGroup.isVisible = on
+        switchSendMonitor.setOnCheckedChangeListener(null)
+        switchSendMonitor.isChecked = engine()?.sender?.running == true
+        switchSendMonitor.setOnCheckedChangeListener { _, checked -> sendMonitor(checked) }
         switchDnd.setOnCheckedChangeListener(null)
         switchDnd.isChecked = config.dnd()
         switchDnd.setOnCheckedChangeListener { _, checked ->
@@ -588,6 +594,32 @@ internal class MainActivity : AppCompatActivity(), CallPanel.Host, KioskDialogs.
         } else {
             dndUntil.visibility = View.GONE
         }
+    }
+
+    /**
+     * This phone as the baby monitor in its room. Android opens the microphone only for an app on
+     * screen, so it starts here and the service keeps it while it sends.
+     */
+    private fun sendMonitor(on: Boolean) {
+        if (!on) {
+            engine()?.sender?.stop()
+            invalidate()
+            return
+        }
+        permissions.requireMicrophone {
+            val service = IntercomService.instance
+            val e = service?.engine
+            if (service == null || e == null) {
+                invalidate()
+                return@requireMicrophone
+            }
+            service.microphone()
+            if (!e.sender.start()) Ui.toast(this, getString(R.string.send_monitor_failed, e.sender.problem))
+            service.update()
+            invalidate()
+        }
+        // Denied: the switch goes back off.
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) invalidate()
     }
 
     /**

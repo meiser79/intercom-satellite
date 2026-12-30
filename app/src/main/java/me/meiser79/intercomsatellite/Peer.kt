@@ -52,6 +52,9 @@ class Peer(
     var resume = false
     var checked = 0L
 
+    /** When it last answered a check as this kiosk. */
+    @Volatile var answered = 0L
+
     fun base(admin: Boolean): String =
         (if (if (admin) adminTls else tls) "https://" else "http://") +
             (if (host.contains(":")) "[$host]" else host) +

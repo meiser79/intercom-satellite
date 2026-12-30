@@ -411,6 +411,17 @@
     <string name="notif_monitor_waiting">Baby monitor: %s · not connected</string>
     <string name="notif_monitor_alert">Sound in %s</string>
     <string name="channel_monitor_alarm">Baby monitor alarm</string>
+    <string name="send_monitor_title">Send as baby monitor</string>
+    <string name="send_monitor_nobody">Nobody listens yet.</string>
+    <string name="send_monitor_failed">The baby monitor could not start: %s</string>
+    <plurals name="send_monitor_listening">
+        <item quantity="one">%d listens</item>
+        <item quantity="other">%d listen</item>
+    </plurals>
+    <plurals name="send_monitor_sound">
+        <item quantity="one">Sound in the room · %d listens</item>
+        <item quantity="other">Sound in the room · %d listen</item>
+    </plurals>
     <string name="channel_monitor">Baby monitor</string>
     <string name="channel_monitor_description">Shown while the baby monitor listens: the room\'s state and its level.</string>
     <string name="channel_monitor_alert">Baby monitor sound</string>

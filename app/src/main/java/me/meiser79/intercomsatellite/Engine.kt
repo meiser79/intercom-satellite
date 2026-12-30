@@ -200,7 +200,12 @@ internal class Engine(
             { active() },
             { changed() },
             relay = { tls.relay },
+            local = { localNetwork() },
         )
+
+    /** This phone as the baby monitor in a room, sending to other phones and kiosks at home. */
+    val sender =
+        MonitorSender(context, config, wire, { changed() }, sending = { on, secure -> relay?.monitor(on, secure) })
 
     init {
         diagnostics.setVersion(appVersion)
@@ -261,6 +266,48 @@ internal class Engine(
 
     fun changed() {
         observer.changed()
+        // The room listened to may be reached another way now; not under this thread's locks.
+        if (monitor.peer != null)
+            try {
+                timer.execute { monitor.follow(monitorPeer()) }
+            } catch (ignored: java.util.concurrent.RejectedExecutionException) {
+            }
+    }
+
+    /** Where the room listened to is now (MonitorRooms.where). */
+    private fun monitorPeer(): Peer? = MonitorRooms.where(peers.values, monitor.peer?.id, monitor.linked)
+
+    /** The baby monitors announced on the network, which kiosks reached directly have by name. */
+    private val monitorRooms = MonitorRooms()
+
+    /** mDNS resolved a baby monitor's service. */
+    fun monitorFound(service: String, name: String, host: String, port: Int) {
+        Log.i(BabyMonitor.TAG, "announced: $name at $host:$port ($service)")
+        monitorRooms.put(service, name, host, port)
+        monitorPorts()
+        changed()
+    }
+
+    /** Android no longer sees a baby monitor's service on the network. */
+    fun monitorLost(service: String) {
+        if (!monitorRooms.lost(service)) return
+        Log.i(BabyMonitor.TAG, "announcement gone: $service")
+        monitorPorts()
+        changed()
+    }
+
+    /** The baby monitor's port by kiosk id, from the gateway's list through the relay. */
+    @Volatile private var relayMonitors: Map<String, Int> = emptyMap()
+
+    private fun monitorPorts() {
+        for (p in peers.values) {
+            val port = if (p.viaRelay) relayMonitors[p.id] ?: 0 else monitorRooms.port(p.name, p.host)
+            if (port == p.monitorPort) continue
+            Log.i(BabyMonitor.TAG, "${p.name} at ${p.host}" + (if (p.viaRelay) " via relay" else "") + ": baby monitor port $port")
+            p.monitorPort = port
+            // Whether it has a baby monitor there is asked at once, not with the next check.
+            if (!p.viaRelay) checks.execute { probe(p) }
+        }
     }
 
     fun active(): Boolean = state != CallState.IDLE
@@ -322,6 +369,10 @@ internal class Engine(
     /** mDNS resolved a kiosk's service; it is asked at once, directly. */
     fun found(service: String, p: Peer) {
         val at = Endpoint(p.host, p.port, p.tls)
+        monitor.peer?.let { m ->
+            if (p.id == m.id || p.name.equals(m.name, true))
+                Log.i(BabyMonitor.TAG, "the room's kiosk announced: ${p.name} at ${p.host}:${p.port} ($service)")
+        }
         kiosks.found(service, Sighting(p.id, p.name, at), System.currentTimeMillis())
         reconcile()
         peers.values.firstOrNull { it.direct == at }?.let { k -> checks.execute { check(k, true, false) } }
@@ -370,6 +421,7 @@ internal class Engine(
         val count = kiosks.relayCount()
         val moved = count != relayKiosks || shown() != before
         relayKiosks = count
+        monitorPorts()
         for (p in added) checks.execute { probe(p) }
         if (moved) changed()
     }
@@ -449,7 +501,7 @@ internal class Engine(
      * [SETTLE_MS].
      */
     fun networkChanged() {
-        monitor.reconnectNow()
+        monitor.networkChanged()
         networkChanged(System.currentTimeMillis())
     }
 
@@ -590,6 +642,7 @@ internal class Engine(
             for (at in paths) {
                 when (ask(p, at)) {
                     Answer.YES -> {
+                        p.answered = now
                         if (!at.relay) sources = kiosks.direct(at, true, now, STALE_MS) or sources
                         if (kiosks.answered(at, p.id)) sources = true
                         break
@@ -760,7 +813,8 @@ internal class Engine(
                 if (k.optString("id").isNotEmpty()) monitors[k.optString("id")] = k.optInt("babymonitor")
             }
         }
-        for (p in peers.values) p.monitorPort = monitors[p.id] ?: 0
+        relayMonitors = monitors
+        monitorPorts()
         if (list != relayListChecked) {
             relayListChecked = list
             if (up)
@@ -2150,9 +2204,12 @@ internal class Engine(
                     }
                 },
                 { m -> Log.i("IntercomRelay", m) },
+                sender.port(),
             )
         self = r
         relay = r
+        // A phone that sends already is announced through the new tunnel too.
+        r.monitor(sender.running, sender.secure())
         r.start()
     }
 
@@ -2182,6 +2239,7 @@ internal class Engine(
         r?.stop()
         tls.relay = null
         monitor.stop()
+        sender.stop()
         finish(msg.get(R.string.msg_intercom_off), true)
         discovery?.stop()
         plain?.stop()
