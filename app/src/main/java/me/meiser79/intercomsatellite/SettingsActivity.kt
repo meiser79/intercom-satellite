@@ -43,6 +43,7 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var fieldRelaySlug: TextInputEditText
     private lateinit var switchRelay: MaterialSwitch
     private lateinit var textRelayStatus: TextView
+    private var showingImport = false
     private val handler = Handler(Looper.getMainLooper())
     private val relayTick =
         object : Runnable {
@@ -280,7 +281,7 @@ class SettingsActivity : AppCompatActivity() {
         try {
             (contentResolver.openOutputStream(uri, "wt") ?: throw Exception("No file")).use {
                 it.write(
-                    SettingsTransfer.export(config.prefs, config.key())
+                    SettingsTransfer.export(config.prefs, config.key(), config.relayToken())
                         .toString(2)
                         .toByteArray(Charsets.UTF_8)
                 )
@@ -312,18 +313,29 @@ class SettingsActivity : AppCompatActivity() {
                     data.write(buffer, 0, n)
                     if (data.size() > 1 shl 20) throw Exception("Too large")
                 }
-                val key =
+                val secrets =
                     SettingsTransfer.apply(config.prefs, JSONObject(data.toString(Charsets.UTF_8.name())))
-                config.save(config.name(), key, config.tls())
+                config.save(config.name(), secrets.key, config.tls())
+                // A file from before the token went along keeps this phone's.
+                config.saveRelay(
+                    config.relayEnabled(), config.relayUrl(), secrets.relayToken.ifEmpty { config.relayToken() }, config.relaySlug(),
+                )
             }
         } catch (e: Exception) {
             Ui.toast(this, R.string.toast_import_failed)
             return
         }
-        // The screen shows the new values; the listeners find nothing changed to save again.
+        // The screen shows the new values; the listeners find nothing changed to save again. The
+        // relay's fields change one by one, so they wait until all of them show the file's.
         fieldName.setText(config.name())
         fieldKey.setText(config.key())
         showSwitches()
+        showingImport = true
+        switchRelay.isChecked = config.relayEnabled()
+        fieldRelayUrl.setText(config.relayUrl())
+        fieldRelayToken.setText(config.relayToken())
+        fieldRelaySlug.setText(config.relaySlug())
+        showingImport = false
         bindRows()
         identityChanged = true
         Shortcuts.update(this)
@@ -355,6 +367,7 @@ class SettingsActivity : AppCompatActivity() {
 
     /** Saves the relay's settings while they are valid; the intercom restarts with them. */
     private fun saveRelay() {
+        if (showingImport) return
         val on = switchRelay.isChecked
         val url = fieldRelayUrl.text.toString().trim()
         val token = fieldRelayToken.text.toString().trim()

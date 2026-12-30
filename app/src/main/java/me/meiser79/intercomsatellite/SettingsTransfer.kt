@@ -6,8 +6,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Settings as a file, to move them to another phone or keep a copy. The intercom key goes along in
- * plain text, since the stored one is encrypted with a key that never leaves this phone. What
+ * Settings as a file, to move them to another phone or keep a copy. The intercom key and the relay's
+ * Home Assistant token go along in plain text, since the stored ones are encrypted with a key that
+ * never leaves this phone. What
  * belongs to this phone alone stays: its ID, the call history, widgets, shortcuts and which setup
  * questions it asked, since its permissions are its own.
  */
@@ -26,7 +27,10 @@ internal object SettingsTransfer {
                     key.startsWith("setup")
         }
 
-    fun export(prefs: SharedPreferences, intercomKey: String): JSONObject {
+    /** What an import brings that the caller stores encrypted. */
+    class Secrets(val key: String, val relayToken: String)
+
+    fun export(prefs: SharedPreferences, intercomKey: String, relayToken: String): JSONObject {
         val settings = JSONObject()
         for ((name, v) in prefs.all) {
             if (local(name) || v == null) continue
@@ -42,14 +46,16 @@ internal object SettingsTransfer {
             val value = if (v is Set<*>) JSONArray(v) else v
             settings.put(name, Wire.obj("type", type, "value", value))
         }
-        return Wire.obj("format", FORMAT, "version", VERSION, "key", intercomKey, "settings", settings)
+        return Wire.obj(
+            "format", FORMAT, "version", VERSION, "key", intercomKey, "relayToken", relayToken, "settings", settings,
+        )
     }
 
     /**
      * Replaces this phone's settings with the file's, except what is [local]. Returns the intercom
-     * key, which the caller stores encrypted.
+     * key and the relay's token, which the caller stores encrypted.
      */
-    fun apply(prefs: SharedPreferences, file: JSONObject): String {
+    fun apply(prefs: SharedPreferences, file: JSONObject): Secrets {
         require(FORMAT == file.optString("format") && file.optInt("version") == VERSION) {
             "Not a settings file"
         }
@@ -74,6 +80,6 @@ internal object SettingsTransfer {
                 }
             }
         }
-        return key
+        return Secrets(key, file.optString("relayToken").trim())
     }
 }

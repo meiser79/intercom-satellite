@@ -23,8 +23,9 @@ class SettingsTransferTest {
             putString("history", "[]")
             putBoolean("setupBattery", true)
         }
-        val file = JSONObject(SettingsTransfer.export(from, "shared key").toString())
+        val file = JSONObject(SettingsTransfer.export(from, "shared key", "ha token").toString())
         assertEquals("shared key", file.getString("key"))
+        assertEquals("ha token", file.getString("relayToken"))
         assertFalse(file.getJSONObject("settings").has("id"))
         assertFalse(file.getJSONObject("settings").has("secret"))
         assertFalse(file.getJSONObject("settings").has("widget:7"))
@@ -40,7 +41,9 @@ class SettingsTransferTest {
             putString("monitorWidget:4", "garden")
             putString("history", "[1]")
         }
-        assertEquals("shared key", SettingsTransfer.apply(to, file))
+        val secrets = SettingsTransfer.apply(to, file)
+        assertEquals("shared key", secrets.key)
+        assertEquals("ha token", secrets.relayToken)
         assertEquals("phone-b", to.getString("id", ""))
         assertEquals("Kitchen phone", to.getString("name", ""))
         assertFalse(to.getBoolean("video", true))

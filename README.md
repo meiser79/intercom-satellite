@@ -64,7 +64,7 @@ The kiosks in the screenshots are simulated, and the pictures are drawings.
 - Call history with callback, and a notification for missed calls with a Call back button.
 - Material You design that follows your wallpaper's colors, in light, dark or the system's mode, with a themed app icon.
 - Settings move to a new phone with Android's backup: names, room icons, favorites, room groups and quiet hours. The shared key is entered again.
-- Settings export to a file and import from one, shared key included, for a second phone or a fresh install.
+- Settings export to a file and import from one, shared key and the relay's token included, for a second phone or a fresh install.
 - English and German.
 - Optional TLS, like the kiosks among themselves; the intercom key is kept in Android Keystore.
 
