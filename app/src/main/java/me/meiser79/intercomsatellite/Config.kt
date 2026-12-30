@@ -188,6 +188,13 @@ internal class Config(val prefs: SharedPreferences, private val clock: () -> Lon
 
     fun favorite(id: String?): Boolean = prefs.getBoolean("favorite:$id", false)
 
+    /** The baby monitor's threshold above the room's floor for this kiosk, in dB; 0 when not set. */
+    fun monitorThreshold(id: String?): Double = prefs.getFloat("monitorThreshold:$id", 0f).toDouble()
+
+    fun setMonitorThreshold(id: String?, db: Double) {
+        prefs.edit { putFloat("monitorThreshold:$id", db.toFloat()) }
+    }
+
     fun display(p: Peer): String {
         val alias = alias(p.id)
         if (alias.isNotEmpty()) return alias
@@ -363,6 +370,13 @@ internal class Config(val prefs: SharedPreferences, private val clock: () -> Lon
 
     fun widgetTarget(widgetId: Int): String = prefs.getString("widget:$widgetId", "") ?: ""
 
+    /** The kiosk a baby monitor widget listens to. */
+    fun setMonitorWidgetTarget(widgetId: Int, peerId: String) {
+        prefs.edit { putString("monitorWidget:$widgetId", peerId) }
+    }
+
+    fun monitorWidgetTarget(widgetId: Int): String = prefs.getString("monitorWidget:$widgetId", "") ?: ""
+
     /** [AnnounceWidget.ALL] or a room group's id. */
     fun setAnnounceTarget(widgetId: Int, target: String) {
         prefs.edit { putString("announceWidget:$widgetId", target) }
@@ -411,7 +425,7 @@ internal class Config(val prefs: SharedPreferences, private val clock: () -> Lon
                         remove("relayToken")
                         remove("shortcuts")
                         for (key in prefs.all.keys)
-                            if (key.startsWith("widget:") || key.startsWith("announceWidget:"))
+                            if (key.startsWith("widget:") || key.startsWith("announceWidget:") || key.startsWith("monitorWidget:"))
                                 remove(key)
                     }
                     putBoolean("installed", true)

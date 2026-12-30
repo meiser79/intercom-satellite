@@ -19,6 +19,7 @@ class SettingsTransferTest {
             putLong("dndUntil", 1234567890123L)
             putStringSet("quietExceptions", setOf("door", "garden"))
             putString("widget:7", "door")
+            putString("monitorWidget:8", "door")
             putString("history", "[]")
             putBoolean("setupBattery", true)
         }
@@ -27,6 +28,7 @@ class SettingsTransferTest {
         assertFalse(file.getJSONObject("settings").has("id"))
         assertFalse(file.getJSONObject("settings").has("secret"))
         assertFalse(file.getJSONObject("settings").has("widget:7"))
+        assertFalse(file.getJSONObject("settings").has("monitorWidget:8"))
         // Permissions belong to each phone: the new one still asks for them.
         assertFalse(file.getJSONObject("settings").has("setupBattery"))
 
@@ -35,6 +37,7 @@ class SettingsTransferTest {
             putString("id", "phone-b")
             putBoolean("tls", true)
             putString("widget:3", "garden")
+            putString("monitorWidget:4", "garden")
             putString("history", "[1]")
         }
         assertEquals("shared key", SettingsTransfer.apply(to, file))
@@ -49,6 +52,8 @@ class SettingsTransferTest {
         assertEquals("garden", to.getString("widget:3", ""))
         assertEquals("[1]", to.getString("history", ""))
         assertFalse(to.contains("widget:7"))
+        assertEquals("garden", to.getString("monitorWidget:4", ""))
+        assertFalse(to.contains("monitorWidget:8"))
     }
 
     @Test(expected = IllegalArgumentException::class)

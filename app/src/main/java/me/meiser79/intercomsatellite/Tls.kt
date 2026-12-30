@@ -37,12 +37,7 @@ internal class Tls(private val config: Config) {
         return r
     }
 
-    /**
-     * Kiosk certificates are self-signed, so no authority vouches for them. As kiosks do among
-     * themselves, any certificate is taken: TLS keeps the call from being overheard, and the
-     * intercom key's token decides who may call.
-     */
-    @SuppressLint("CustomX509TrustManager", "TrustAllX509TrustManager")
+    /** For calls to a kiosk, see [anyCertificate]. */
     fun client(p: Peer, admin: Boolean): OkHttpClient {
         val b =
             OkHttpClient.Builder()
@@ -55,21 +50,7 @@ internal class Tls(private val config: Config) {
         val relay = relayFor(p)
         // No proxy of the Wi-Fi's: the sockets go into the tunnel, not to a proxy's address.
         if (relay != null) b.socketFactory(relay).dns(RelayClient.NAMES).proxy(Proxy.NO_PROXY)
-        if (if (admin) p.adminTls else p.tls) {
-            val tm =
-                object : X509TrustManager {
-                    override fun getAcceptedIssuers(): Array<X509Certificate> = arrayOf()
-
-                    override fun checkClientTrusted(c: Array<X509Certificate>, a: String) {
-                        throw CertificateException("client")
-                    }
-
-                    override fun checkServerTrusted(c: Array<X509Certificate>, a: String) {}
-                }
-            val ssl = SSLContext.getInstance("TLS")
-            ssl.init(null, arrayOf<TrustManager>(tm), SecureRandom())
-            b.sslSocketFactory(ssl.socketFactory, tm).hostnameVerifier { _, _ -> true }
-        }
+        if (if (admin) p.adminTls else p.tls) anyCertificate(b)
         return b.build()
     }
 
@@ -138,5 +119,29 @@ internal class Tls(private val config: Config) {
         val ssl = SSLContext.getInstance("TLS")
         ssl.init(arrayOf<KeyManager>(km), null, SecureRandom())
         return ssl.serverSocketFactory
+    }
+
+    companion object {
+        /**
+         * Kiosk certificates are self-signed, so no authority vouches for them. As kiosks do among
+         * themselves, any certificate is taken: TLS keeps calls and the baby monitor from being
+         * overheard, and the intercom key's token decides who may connect.
+         */
+        @SuppressLint("CustomX509TrustManager", "TrustAllX509TrustManager")
+        fun anyCertificate(b: OkHttpClient.Builder): OkHttpClient.Builder {
+            val tm =
+                object : X509TrustManager {
+                    override fun getAcceptedIssuers(): Array<X509Certificate> = arrayOf()
+
+                    override fun checkClientTrusted(c: Array<X509Certificate>, a: String) {
+                        throw CertificateException("client")
+                    }
+
+                    override fun checkServerTrusted(c: Array<X509Certificate>, a: String) {}
+                }
+            val ssl = SSLContext.getInstance("TLS")
+            ssl.init(null, arrayOf<TrustManager>(tm), SecureRandom())
+            return b.sslSocketFactory(ssl.socketFactory, tm).hostnameVerifier { _, _ -> true }
+        }
     }
 }

@@ -1,0 +1,24 @@
+<!-- The baby monitor's pacifier, for its notification, the notification's button and the widget: a
+     pacifier from the front, as the baby monitor plugin's icon, its shield behind the ring, the
+     teat's foot seen through it and the knob on top. Strokes only, without the parts behind the
+     knob, so it tints as one colour. Plain white, without a colour from the app's theme, which the
+     status bar does not have and would drop the notification for; the widget tints it itself.
+     Drawn on a grid of 256. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="256" android:viewportHeight="256">
+    <!-- The strokes span 212 of the 256 around (128.5, 129); they fill 224, in the middle, with a
+         margin like the icons beside it in the status bar. -->
+    <group android:pivotX="128.5" android:pivotY="129" android:scaleX="1.054" android:scaleY="1.054"
+        android:translateX="-0.5" android:translateY="-1">
+        <path android:strokeColor="#FFFFFFFF" android:strokeWidth="19" android:strokeLineCap="round" android:strokeLineJoin="round"
+            android:pathData="M79,170 C51,160 31,142 31.8,118 C33,90 59,70 93,70 C115,70 131,58 147,46 C163,34 191,30 211,44 C231,60 229,98 211,130" />
+        <path android:strokeColor="#FFFFFFFF" android:strokeWidth="19" android:strokeLineCap="round"
+            android:pathData="M141.7,87.2 A68,68 0 1,1 109,98.6" />
+        <path android:strokeColor="#FFFFFFFF" android:strokeWidth="19" android:strokeLineCap="round"
+            android:pathData="M161.2,121.8 A38,38 0 1,1 114.4,137.4" />
+        <path android:strokeColor="#FFFFFFFF" android:strokeWidth="19" android:strokeLineCap="round"
+            android:pathData="M115,171 Q149,168 181,148.4" />
+        <path android:strokeColor="#FFFFFFFF" android:strokeWidth="19"
+            android:pathData="M104,115 A29,29 0 1,1 162,115 A29,29 0 1,1 104,115 Z" />
+    </group>
+</vector>

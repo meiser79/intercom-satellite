@@ -29,6 +29,9 @@ internal class KioskDialogs(
 
         fun startAnnouncement(members: Set<String>?, title: String)
 
+        /** Listens to the kiosk's room as a baby monitor. */
+        fun openMonitor(p: Peer)
+
         /** Something visible changed (alias, favorite, DND ...); re-render on the next tick. */
         fun invalidate()
     }
@@ -63,18 +66,46 @@ internal class KioskDialogs(
             .show()
     }
 
+    /** The kiosk menu while it is open, so a baby monitor announced meanwhile shows in it. */
+    private class Open(val dialog: AlertDialog, val peer: Peer, val monitor: Boolean)
+
+    private var open: Open? = null
+
+    /** The baby monitor first, where the kiosk's plugin answers; the kiosk listened to keeps it. */
+    private fun hasMonitor(e: Engine, p: Peer): Boolean =
+        e.monitor.peer?.id == p.id ||
+            p.babyMonitor != BabyMonitor.Probe.NONE ||
+            (p.id.isNotEmpty() && e.peers.values.any { it.id == p.id && it.babyMonitor != BabyMonitor.Probe.NONE })
+
+    private fun options(p: Peer, monitor: Boolean): List<String> =
+        listOfNotNull(
+            if (monitor) activity.getString(R.string.monitor_action) else null,
+            activity.getString(if (config.favorite(p.id)) R.string.favorite_remove else R.string.favorite_add),
+            activity.getString(R.string.edit_kiosk),
+            activity.getString(R.string.remove_kiosk),
+        )
+
+    /** The engine changed: an open kiosk menu gains or loses its baby monitor entry. */
+    fun refresh(e: Engine?) {
+        val o = open ?: return
+        if (e == null || !o.dialog.isShowing) return
+        if (hasMonitor(e, o.peer) == o.monitor) return
+        // Opened anew in place, in the dialog's own look, with the entry it gains or loses.
+        open = null
+        o.dialog.dismiss()
+        roomOptions(e, o.peer)
+    }
+
     fun roomOptions(e: Engine, p: Peer) {
-        val options =
-            arrayOf(
-                activity.getString(
-                    if (config.favorite(p.id)) R.string.favorite_remove else R.string.favorite_add
-                ),
-                activity.getString(R.string.edit_kiosk),
-                activity.getString(R.string.remove_kiosk),
-            )
-        MaterialAlertDialogBuilder(activity)
+        val monitor = hasMonitor(e, p)
+        val dialog = MaterialAlertDialogBuilder(activity)
             .setTitle(config.display(p))
-            .setItems(options) { _, which ->
+            .setItems(options(p, monitor).toTypedArray()) { _, chosen ->
+                if (monitor && chosen == 0) {
+                    host.openMonitor(p)
+                    return@setItems
+                }
+                val which = if (monitor) chosen - 1 else chosen
                 when {
                     which == 0 -> {
                         config.setFavorite(p.id, !config.favorite(p.id))
@@ -91,7 +122,10 @@ internal class KioskDialogs(
                     else -> Ui.toast(activity, R.string.toast_auto_peers)
                 }
             }
-            .show()
+            .create()
+        open = Open(dialog, p, monitor)
+        dialog.setOnDismissListener { if (open?.dialog === dialog) open = null }
+        dialog.show()
     }
 
     private fun editRoom(p: Peer) {

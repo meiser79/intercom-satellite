@@ -22,6 +22,7 @@ internal object SettingsTransfer {
             else ->
                 key.startsWith("widget:") ||
                     key.startsWith("announceWidget:") ||
+                    key.startsWith("monitorWidget:") ||
                     key.startsWith("setup")
         }
 

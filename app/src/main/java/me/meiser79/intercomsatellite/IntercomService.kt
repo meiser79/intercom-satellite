@@ -33,6 +33,7 @@ import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.text.format.DateFormat
 import android.view.KeyEvent
 import androidx.car.app.notification.CarAppExtender
 import androidx.car.app.notification.CarNotificationManager
@@ -41,12 +42,15 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import kotlin.math.max
+import kotlin.math.roundToInt
 
 class IntercomService : Service() {
     @Volatile internal var engine: Engine? = null
     private lateinit var telecom: TelecomCalls
     private val main = Handler(Looper.getMainLooper())
     private var wake: PowerManager.WakeLock? = null
+    /** Whether the wake lock was taken with the baby monitor's time limit. */
+    private var wakeForMonitor = false
     private var proximity: PowerManager.WakeLock? = null
     private var screen: PowerManager.WakeLock? = null
     private var buttons: MediaSession? = null
@@ -56,12 +60,20 @@ class IntercomService : Service() {
     private var ring: Ringtone? = null
     private var ringback: ToneGenerator? = null
 
+    /** The baby monitor's connection alarm while it sounds, and the sound alerts already given. */
+    private var alarm: Ringtone? = null
+    private var alarmVibrator: Vibrator? = null
+    private var alarmScreen: PowerManager.WakeLock? = null
+    private var alarmShown = ""
+    private var alertsShown = 0
+
     private var ringingId = ""
     private var ringShown = false
     private var ringNotification: Notification? = null
     private var missedShown = 0
     private var dndShown: Boolean? = null
     private var widgetStatus: String? = ""
+    private var monitorWidget: String? = ""
 
     /** Whether the service holds the microphone for a call, and whether Telecom holds a call. */
     private var microphone = false
@@ -127,6 +139,16 @@ class IntercomService : Service() {
             )
         active.description = getString(R.string.channel_active_description)
         nm.createNotificationChannel(active)
+        // The baby monitor's own, so it shows even with the intercom's notification turned off. Of
+        // default importance, without sound or vibration, so its pacifier shows in the status bar:
+        // Android leaves a silent notification's icon out.
+        val monitorChannel =
+            NotificationChannel(MONITOR, getString(R.string.channel_monitor), NotificationManager.IMPORTANCE_DEFAULT)
+        monitorChannel.description = getString(R.string.channel_monitor_description)
+        monitorChannel.setShowBadge(false)
+        monitorChannel.setSound(null, null)
+        monitorChannel.enableVibration(false)
+        nm.createNotificationChannel(monitorChannel)
         val incoming =
             NotificationChannel(
                 "calls",
@@ -143,6 +165,14 @@ class IntercomService : Service() {
                 NotificationManager.IMPORTANCE_DEFAULT,
             )
         )
+        // The baby monitor plays its alarm and vibrates itself; the channels only show.
+        for ((id, name) in listOf(MONITOR_ALARM to R.string.channel_monitor_alarm, MONITOR_ALERT to R.string.channel_monitor_alert)) {
+            val channel = NotificationChannel(id, getString(name), NotificationManager.IMPORTANCE_HIGH)
+            channel.setSound(null, null)
+            channel.enableVibration(false)
+            channel.lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            nm.createNotificationChannel(channel)
+        }
         startForeground(
             1,
             ongoing(getString(R.string.notif_starting)),
@@ -184,6 +214,18 @@ class IntercomService : Service() {
                 val e = engine
                 if (e != null && e.callId == intent?.getStringExtra("call"))
                     e.finish(getString(R.string.msg_call_ended), true)
+                return START_NOT_STICKY
+            }
+            STOP_MONITOR -> {
+                engine?.monitor?.stop()
+                return START_NOT_STICKY
+            }
+            SILENCE -> {
+                engine?.monitor?.silence()
+                return START_NOT_STICKY
+            }
+            MONITOR_ALWAYS -> {
+                engine?.monitor?.playAlways(intent?.getBooleanExtra("on", false) == true)
                 return START_NOT_STICKY
             }
         }
@@ -249,13 +291,14 @@ class IntercomService : Service() {
 
     /**
      * The service's notification: a call notification under its own number while Telecom holds an
-     * answered call, else 1. Going back to 1 removes the call notification; updating it would not
-     * when the user turned the channel off, as Android drops updates there but shows calls.
+     * answered call, the baby monitor's under its own while it listens, else 1. Going back to 1
+     * removes the other; updating it would not when the user turned the channel of 1 off, as
+     * Android drops updates there.
      */
     private fun foreground(shown: Notification) {
         val e = engine
         val call = callShown(e)
-        val id = if (call) CALL_NOTIFICATION else 1
+        val id = ongoingId(e)
         val n = if (call) ongoingCall(e!!) else shown
         val types = foregroundTypes()
         try {
@@ -293,15 +336,22 @@ class IntercomService : Service() {
 
     private fun callShown(e: Engine?): Boolean = phoneCall && e != null && e.state != CallState.RINGING
 
+    private fun ongoingId(e: Engine?): Int =
+        when {
+            callShown(e) -> CALL_NOTIFICATION
+            e != null && e.monitor.running() && !e.active() -> MONITOR_NOTIFICATION
+            else -> 1
+        }
+
     /** Posts the service's notification when it changes, a change that comes too soon later. */
     private fun postOngoing(e: Engine) {
         val call = callShown(e)
         val text = ongoingText(e)
-        if ((if (call) CALL_NOTIFICATION else 1) != shownId) {
+        if (ongoingId(e) != shownId) {
             foreground(ongoing(text))
             return
         }
-        val key = (if (call) "call " else "") + text
+        val key = (if (call) "call " else "") + text + " " + monitorLevel(e) + " " + e.monitor.always
         if (key == shownOngoing) return
         if (SystemClock.elapsedRealtime() - shownAt < NOTIFY_GAP_MS) {
             updateLater()
@@ -372,18 +422,25 @@ class IntercomService : Service() {
         Notification.Action.Builder(Icon.createWithResource(this, icon), getString(label), intent).build()
 
     private fun ongoing(text: String): Notification {
+        val e = engine
+        // The baby monitor shows itself, unless a call runs; a call's text comes first.
+        if (e != null && e.monitor.running() && !e.active()) return monitorOngoing(e)
+        // During the baby monitor the notification opens it, and its button stops it, not the intercom.
+        val monitor = engine?.monitor?.running() == true
         val open =
-            PendingIntent.getActivity(
-                this,
-                0,
-                Intent(this, MainActivity::class.java),
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-            )
+            if (monitor) openApp(23)
+            else
+                PendingIntent.getActivity(
+                    this,
+                    0,
+                    Intent(this, MainActivity::class.java),
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
         val stop =
             PendingIntent.getService(
                 this,
-                10,
-                Intent(this, IntercomService::class.java).setAction(STOP),
+                if (monitor) 12 else 10,
+                Intent(this, IntercomService::class.java).setAction(if (monitor) STOP_MONITOR else STOP),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
         return Notification.Builder(this, "active")
@@ -393,10 +450,68 @@ class IntercomService : Service() {
             .setContentIntent(open)
             .setOngoing(true)
             .addAction(
-                Notification.Action.Builder(null as Icon?, getString(R.string.notif_turn_off), stop)
+                Notification.Action.Builder(
+                        null as Icon?,
+                        getString(if (monitor) R.string.monitor_stop else R.string.notif_turn_off),
+                        stop,
+                    )
                     .build()
             )
             .build()
+    }
+
+    /**
+     * The baby monitor's notification: the room, its state, and while it plays the room's level as
+     * a bar, with buttons to play the room always or only on a sound, and to stop.
+     */
+    private fun monitorOngoing(e: Engine): Notification {
+        val m = e.monitor
+        val always =
+            PendingIntent.getService(
+                this,
+                13,
+                Intent(this, IntercomService::class.java).setAction(MONITOR_ALWAYS).putExtra("on", !m.always),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+        val stop =
+            PendingIntent.getService(
+                this,
+                12,
+                Intent(this, IntercomService::class.java).setAction(STOP_MONITOR),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+        val b =
+            Notification.Builder(this, MONITOR)
+                .setSmallIcon(R.drawable.ic_pacifier)
+                .setContentTitle(m.peer?.let { e.config.display(it) } ?: getString(R.string.monitor_action))
+                .setContentText(monitorStatus(this, e.monitor))
+                .setSubText(getString(R.string.monitor_action))
+                .setContentIntent(openApp(23))
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .addAction(
+                    action(
+                        if (m.always) R.drawable.ic_pacifier else R.drawable.ic_volume_up,
+                        if (m.always) R.string.monitor_only_sound else R.string.monitor_always,
+                        always,
+                    )
+                )
+                .addAction(action(R.drawable.ic_call_end, R.string.monitor_stop, stop))
+        val level = monitorLevel(e)
+        if (level >= 0) b.setProgress(100, level, false)
+        return b.build()
+    }
+
+    /**
+     * The room's level in percent for the notification's bar while the room plays and the screen
+     * is on, else -1: with the screen off nobody sees it, and the notification is not redrawn.
+     */
+    private fun monitorLevel(e: Engine): Int {
+        val m = e.monitor
+        if (!m.running() || e.active() || !m.linked || !(m.gateOpen || m.always)) return -1
+        if (getSystemService(PowerManager::class.java)?.isInteractive != true) return -1
+        // In steps of 5 %, so a level that hardly moves does not redraw the notification.
+        return (m.heardShare() * 20).roundToInt() * 5
     }
 
     fun update() {
@@ -404,7 +519,8 @@ class IntercomService : Service() {
         val e = engine ?: return
         val nm = getSystemService(NotificationManager::class.java)
         relayWatch.sync(e)
-        stayAwake(e.active())
+        stayAwake(e.active() || e.monitor.running(), e.monitor.running())
+        syncMonitor(e)
         telecom.sync(e)
         ringback(e.state == CallState.CALLING && e.kioskRings)
         val ringing = e.state == CallState.RINGING
@@ -513,9 +629,11 @@ class IntercomService : Service() {
         }
         // Not during calls, when video and audio report changes many times a second.
         if (!e.active()) widgetStatus = KioskWidget.refreshStatus(this, widgetStatus)
+        // Its state changes only now and then, so also during a call.
+        monitorWidget = MonitorWidget.refresh(this, monitorWidget)
         syncProximity(e)
         syncButtons(e)
-        if (!e.active() && microphone) {
+        if (!e.active() && !e.monitor.talking && microphone) {
             microphone = false
             foreground(ongoing(getString(R.string.notif_reachable)))
         } else postOngoing(e)
@@ -601,6 +719,22 @@ class IntercomService : Service() {
     }
 
     private fun ongoingText(e: Engine): String {
+        val m = e.monitor
+        val p = m.peer
+        // A call shows first; the monitor keeps running beside it.
+        if (p != null && !e.active()) {
+            val name = e.config.display(p)
+            return when {
+                !m.linked -> getString(R.string.notif_monitor_waiting, name)
+                m.gateOpen -> getString(R.string.notif_monitor_sound, name)
+                else ->
+                    getString(
+                        R.string.notif_monitor_quiet,
+                        name,
+                        DateFormat.getTimeFormat(this).format(java.util.Date(m.gateSince)),
+                    )
+            }
+        }
         if (e.state == CallState.BROADCASTING) return getString(R.string.notif_announcement_running)
         if (e.active()) {
             val name = e.peer?.let { e.config.display(it) } ?: getString(R.string.fallback_kiosk)
@@ -701,12 +835,25 @@ class IntercomService : Service() {
      * should a call never end.
      */
     @Suppress("DEPRECATION") // WIFI_MODE_FULL_HIGH_PERF: Android replaces it, see above
-    private fun stayAwake(busy: Boolean) {
-        if (busy && wake == null) {
+    private fun stayAwake(busy: Boolean, monitor: Boolean) {
+        val held = wake
+        if (busy && held != null) {
+            // A baby monitor started during a call runs the night, and a lock that ran out while
+            // still needed is taken again; acquiring it anew sets its new time limit.
+            if ((monitor && !wakeForMonitor) || !held.isHeld) {
+                held.acquire(if (monitor) MONITOR_WAKE_MAX_MS else CALL_WAKE_MAX_MS)
+                wakeForMonitor = monitor
+            }
+        } else if (busy) {
+            wakeForMonitor = monitor
             wake =
                 getSystemService(PowerManager::class.java)
                     .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "IntercomSatellite:call")
-                    .apply { acquire(CALL_WAKE_MAX_MS) }
+                    // The baby monitor runs the night.
+                    .apply {
+                        setReferenceCounted(false)
+                        acquire(if (monitor) MONITOR_WAKE_MAX_MS else CALL_WAKE_MAX_MS)
+                    }
             val wifi = applicationContext.getSystemService(WIFI_SERVICE) as WifiManager?
             if (wifi != null) {
                 wifiLock =
@@ -797,6 +944,142 @@ class IntercomService : Service() {
         }
     }
 
+    // ---------------------------------------------------------------- baby monitor
+
+    /** The baby monitor's sound alert and connection alarm, as the engine reports them. */
+    private fun syncMonitor(e: Engine) {
+        val m = e.monitor
+        if (!m.running()) alertsShown = 0
+        else if (m.alerts != alertsShown) {
+            alertsShown = m.alerts
+            monitorAlert(e)
+        }
+        val reason = m.alarm
+        if (reason == alarmShown) return
+        alarmShown = reason
+        if (reason.isEmpty()) stopAlarm() else startAlarm(reason)
+    }
+
+    /** Sound in the room after a long quiet: a short vibration, and a notice while the screen is off. */
+    private fun monitorAlert(e: Engine) {
+        defaultVibrator()?.vibrate(
+            VibrationEffect.createWaveform(longArrayOf(0, 400, 250, 400), -1),
+            alarmAttributes(),
+        )
+        if (getSystemService(PowerManager::class.java).isInteractive) return
+        val p = e.monitor.peer
+        val name = if (p == null) getString(R.string.fallback_kiosk) else e.config.display(p)
+        getSystemService(NotificationManager::class.java)
+            .notify(
+                MONITOR_ALERT_NOTIFICATION,
+                Notification.Builder(this, MONITOR_ALERT)
+                    .setSmallIcon(R.drawable.ic_notification)
+                    .setContentTitle(getString(R.string.notif_monitor_alert, name))
+                    .setContentIntent(openApp(20))
+                    .setCategory(Notification.CATEGORY_ALARM)
+                    .setVisibility(Notification.VISIBILITY_PUBLIC)
+                    .setAutoCancel(true)
+                    .setTimeoutAfter(MONITOR_ALERT_SHOWN_MS)
+                    .build(),
+            )
+    }
+
+    /**
+     * The connection is gone: a loud alarm on the alarm stream, vibration and a notice over the
+     * lock screen, until the user stops it. Silent mode and Do not disturb do not hold it back; the
+     * user started the monitor on purpose.
+     */
+    private fun startAlarm(reason: String) {
+        stopAlarmSound()
+        try {
+            val uri =
+                RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                    ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+            alarm =
+                RingtoneManager.getRingtone(this, uri)?.apply {
+                    audioAttributes = alarmAttributes()
+                    isLooping = true
+                    play()
+                }
+        } catch (ignored: Exception) {
+        }
+        alarmVibrator =
+            defaultVibrator()?.apply {
+                vibrate(VibrationEffect.createWaveform(longArrayOf(0, 1000, 600), 0), alarmAttributes())
+            }
+        @Suppress("DEPRECATION") // no other way for a service; activities use setTurnScreenOn
+        alarmScreen =
+            getSystemService(PowerManager::class.java)
+                .newWakeLock(
+                    PowerManager.SCREEN_BRIGHT_WAKE_LOCK or
+                        PowerManager.ACQUIRE_CAUSES_WAKEUP or
+                        PowerManager.ON_AFTER_RELEASE,
+                    "IntercomSatellite:monitorAlarm",
+                )
+                .apply { acquire(60_000) }
+        val open = openApp(21)
+        val silence =
+            PendingIntent.getService(
+                this,
+                22,
+                Intent(this, IntercomService::class.java).setAction(SILENCE),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+        getSystemService(NotificationManager::class.java)
+            .notify(
+                MONITOR_ALARM_NOTIFICATION,
+                Notification.Builder(this, MONITOR_ALARM)
+                    .setSmallIcon(R.drawable.ic_notification)
+                    .setContentTitle(getString(R.string.monitor_action))
+                    .setContentText(reason)
+                    .setStyle(Notification.BigTextStyle().bigText(reason))
+                    .setCategory(Notification.CATEGORY_ALARM)
+                    .setVisibility(Notification.VISIBILITY_PUBLIC)
+                    .setContentIntent(open)
+                    .setFullScreenIntent(open, true)
+                    .setOngoing(true)
+                    .addAction(action(R.drawable.ic_call_end, R.string.monitor_silence, silence))
+                    .build(),
+            )
+    }
+
+    private fun stopAlarm() {
+        stopAlarmSound()
+        getSystemService(NotificationManager::class.java).cancel(MONITOR_ALARM_NOTIFICATION)
+    }
+
+    private fun stopAlarmSound() {
+        alarm?.stop()
+        alarm = null
+        alarmVibrator?.cancel()
+        alarmVibrator = null
+        alarmScreen?.let { if (it.isHeld) it.release() }
+        alarmScreen = null
+    }
+
+    private fun openApp(request: Int): PendingIntent =
+        PendingIntent.getActivity(
+            this,
+            request,
+            Intent(this, MonitorActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+    private fun alarmAttributes(): AudioAttributes =
+        AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_ALARM)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
+
+    private fun defaultVibrator(): Vibrator? {
+        val v =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
+                getSystemService(VibratorManager::class.java).defaultVibrator
+            else getSystemService(Vibrator::class.java)
+        return if (v != null && v.hasVibrator()) v else null
+    }
+
     override fun onDestroy() {
         main.removeCallbacks(availabilityTick)
         unregisterReceiver(availabilityChanges)
@@ -810,8 +1093,10 @@ class IntercomService : Service() {
         }
         telecom.close()
         ringback(false)
+        stopAlarm()
         // Without the intercom every kiosk shows offline.
         KioskWidget.refreshStatus(this, widgetStatus)
+        MonitorWidget.refresh(this, monitorWidget)
         stopRing()
         releaseProximity()
         releaseButtons()
@@ -832,12 +1117,23 @@ class IntercomService : Service() {
         const val HANG_UP = "hangUp"
         const val DISMISS = "dismiss"
         const val RELOAD = "reload"
+        const val STOP_MONITOR = "stopMonitor"
+        const val MONITOR_ALWAYS = "monitorAlways"
+        const val SILENCE = "silence"
         private const val CALL_WAKE_MAX_MS = 4 * 60 * 60 * 1000L
+        private const val MONITOR_WAKE_MAX_MS = 14 * 60 * 60 * 1000L
+        private const val MONITOR = "monitor"
+        private const val MONITOR_ALARM = "monitorAlarm"
+        private const val MONITOR_ALERT = "monitorAlert"
+        private const val MONITOR_ALARM_NOTIFICATION = 4
+        private const val MONITOR_ALERT_NOTIFICATION = 5
+        private const val MONITOR_ALERT_SHOWN_MS = 60_000L
         private const val RINGBACK_VOLUME = 80
 
         /** The least time between two updates of notification 1. */
         private const val NOTIFY_GAP_MS = 1_000L
         private const val CALL_NOTIFICATION = 3
+        private const val MONITOR_NOTIFICATION = 6
 
         @Suppress("DEPRECATION")
         private fun keyEvent(intent: Intent): KeyEvent? =

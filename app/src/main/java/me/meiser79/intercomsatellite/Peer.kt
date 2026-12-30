@@ -42,6 +42,12 @@ class Peer(
     /** Whether the kiosk takes video calls. */
     var video = false
 
+    /** Whether the kiosk has the baby monitor plugin, and with this phone's key; asked at each check at home. */
+    @Volatile internal var babyMonitor = BabyMonitor.Probe.NONE
+
+    /** The baby monitor plugin's port, from the gateway's kiosk list; 0 when it does not say. */
+    @Volatile var monitorPort = 0
+
     /** Whether the kiosk takes a call back after the phone's network changed (resume). */
     var resume = false
     var checked = 0L

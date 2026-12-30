@@ -68,6 +68,9 @@ class Wire(private val key: String, private val clock: () -> Long) {
 
     companion object {
         const val RATE = 16000
+
+        /** What a baby monitor's token names instead of a call. */
+        const val MONITOR = "babymonitor"
         const val FRAME_BYTES = 2560
 
         fun obj(vararg pairs: Any?): JSONObject {

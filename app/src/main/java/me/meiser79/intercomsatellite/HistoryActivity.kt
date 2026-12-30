@@ -54,9 +54,15 @@ class HistoryActivity : AppCompatActivity() {
         val row = LayoutInflater.from(this).inflate(R.layout.item_history, list, false)
         val id = item.optString("id")
         val announcement = item.optBoolean("announcement")
+        val monitor = item.optBoolean("monitor")
         val alias = config.alias(id)
         val name =
             when {
+                monitor ->
+                    getString(
+                        R.string.history_monitor,
+                        alias.ifEmpty { item.optString("name", getString(R.string.fallback_kiosk)) },
+                    )
                 announcement ->
                     getString(
                         R.string.history_announcement,
@@ -79,8 +85,9 @@ class HistoryActivity : AppCompatActivity() {
 
         val seconds = item.optLong("seconds")
         var result = item.optString("result")
+        // hh:mm:ss for every entry, a short call as well as a night of the baby monitor.
         if (seconds > 0)
-            result += "  ·  " + String.format(Locale.ROOT, "%d:%02d min", seconds / 60, seconds % 60)
+            result += "  ·  " + String.format(Locale.ROOT, "%02d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60)
         row.findViewById<TextView>(R.id.history_result).text = result
 
         val callback = row.findViewById<View>(R.id.history_callback)

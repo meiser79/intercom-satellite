@@ -237,7 +237,7 @@ private abstract class CarScreen(context: CarContext) : Screen(context), Default
         val seconds = item.optLong("seconds")
         var result = item.optString("result")
         if (seconds > 0)
-            result += "  ·  " + String.format(Locale.ROOT, "%d:%02d min", seconds / 60, seconds % 60)
+            result += "  ·  " + String.format(Locale.ROOT, "%02d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60)
         val row =
             Row.Builder()
                 .setTitle(name)

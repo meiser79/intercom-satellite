@@ -7,8 +7,8 @@ import androidx.appcompat.app.AppCompatActivity
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 
 /**
- * Widget configuration: pick the kiosk a kiosk widget calls, or whom an announcement widget speaks
- * to. Shown as a dialog over a transparent window.
+ * Widget configuration: pick the kiosk a kiosk widget calls or a baby monitor widget listens to,
+ * or whom an announcement widget speaks to. Shown as a dialog over a transparent window.
  */
 class WidgetSetupActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -29,6 +29,7 @@ class WidgetSetupActivity : AppCompatActivity() {
             chooseAnnouncement(config, widgetId)
             return
         }
+        val monitor = info != null && info.provider.className == MonitorWidget::class.java.name
         val known = config.known()
         val ids =
             (0 until known.length())
@@ -47,8 +48,13 @@ class WidgetSetupActivity : AppCompatActivity() {
         MaterialAlertDialogBuilder(this)
             .setTitle(R.string.widget_pick_kiosk)
             .setItems(names.toTypedArray()) { _, index ->
-                config.setWidgetTarget(widgetId, ids[index])
-                KioskWidget.update(this, widgetId)
+                if (monitor) {
+                    config.setMonitorWidgetTarget(widgetId, ids[index])
+                    MonitorWidget.update(this, widgetId)
+                } else {
+                    config.setWidgetTarget(widgetId, ids[index])
+                    KioskWidget.update(this, widgetId)
+                }
                 done(widgetId)
             }
             .setNegativeButton(R.string.cancel) { _, _ -> finish() }

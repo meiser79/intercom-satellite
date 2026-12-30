@@ -14,6 +14,7 @@ internal class CallHistory(private val prefs: SharedPreferences?) {
         started: Long,
         connected: Long,
         result: String?,
+        monitor: Boolean = false,
     ) {
         if (prefs == null || peer == null) return
         val old = read()
@@ -32,6 +33,7 @@ internal class CallHistory(private val prefs: SharedPreferences?) {
                 if (connected == 0L) 0L
                 else maxOf(0L, (System.currentTimeMillis() - connected) / 1000),
                 "result", result,
+                "monitor", monitor,
             )
         )
         for (i in 0 until minOf(old.length(), 99)) items.put(old.optJSONObject(i))

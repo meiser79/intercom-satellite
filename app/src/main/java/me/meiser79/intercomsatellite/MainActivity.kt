@@ -105,6 +105,9 @@ internal class MainActivity : AppCompatActivity(), CallPanel.Host, KioskDialogs.
     private var quickPeer = ""
     private var quickVideo = false
     private var quickUntil = 0L
+
+    /** The kiosk a baby monitor widget asked to listen to, until it is reachable or time runs out. */
+    private var quickMonitor = ""
     private var announceSince = 0L
     private var quickAnnounce = ""
 
@@ -224,6 +227,12 @@ internal class MainActivity : AppCompatActivity(), CallPanel.Host, KioskDialogs.
             // Lets the launcher rank the kiosks called most often first.
             getSystemService(ShortcutManager::class.java)?.reportShortcutUsed("kiosk:$wanted")
         }
+        val monitor = intent.getStringExtra(EXTRA_QUICK_MONITOR)
+        if (!monitor.isNullOrEmpty()) {
+            quickMonitor = monitor
+            quickUntil = System.currentTimeMillis() + QUICK_CALL_WINDOW_MS
+            quickStarted = false
+        }
         val announce = intent.getStringExtra(EXTRA_ANNOUNCE)
         if (!announce.isNullOrEmpty()) {
             quickPeer = ""
@@ -341,6 +350,8 @@ internal class MainActivity : AppCompatActivity(), CallPanel.Host, KioskDialogs.
 
     private fun refresh() {
         val e = engine()
+        // An open kiosk menu follows a baby monitor announced meanwhile.
+        dialogs.refresh(e)
         val current = fingerprint(e)
         if (current != fingerprint) {
             fingerprint = current
@@ -358,6 +369,47 @@ internal class MainActivity : AppCompatActivity(), CallPanel.Host, KioskDialogs.
         }
         if (quickPeer.isNotEmpty()) continueQuickCall(e)
         if (quickAnnounce.isNotEmpty()) continueQuickAnnouncement(e)
+        if (quickMonitor.isNotEmpty()) continueQuickMonitor(e)
+    }
+
+    /**
+     * Starts the baby monitor a widget asked for once the kiosk's plugin answered, or opens its
+     * screen when it listens already.
+     */
+    private fun continueQuickMonitor(e: Engine?) {
+        val id = quickMonitor
+        if (e == null) {
+            if (System.currentTimeMillis() > quickUntil) {
+                quickMonitor = ""
+                Ui.toast(this, R.string.toast_peer_unreachable)
+            } else if (!quickStarted && config.key().isNotEmpty()) {
+                quickStarted = true
+                IntercomControl.enable(this, permissions)
+            }
+            return
+        }
+        val m = e.monitor
+        if (m.peer?.id == id) {
+            quickMonitor = ""
+            startActivity(Intent(this, MonitorActivity::class.java))
+            return
+        }
+        val p = e.peers.values.filter { it.id == id && it.babyMonitor != BabyMonitor.Probe.NONE }.minByOrNull { it.viaRelay }
+        when {
+            p?.babyMonitor == BabyMonitor.Probe.AVAILABLE -> {
+                quickMonitor = ""
+                m.start(p)
+                startActivity(Intent(this, MonitorActivity::class.java))
+            }
+            p?.babyMonitor == BabyMonitor.Probe.OTHER_KEY || p?.babyMonitor == BabyMonitor.Probe.OTHER_TLS -> {
+                quickMonitor = ""
+                Ui.toast(this, refusal(p.babyMonitor))
+            }
+            System.currentTimeMillis() > quickUntil -> {
+                quickMonitor = ""
+                Ui.toast(this, getString(R.string.monitor_unavailable, config.peerName(id)))
+            }
+        }
     }
 
     /** Everything that changes what is on screen; the UI is only rebuilt when this string changes. */
@@ -586,6 +638,22 @@ internal class MainActivity : AppCompatActivity(), CallPanel.Host, KioskDialogs.
 
     // ---------------------------------------------------------------- actions
 
+    /** Why the kiosk's plugin cannot be listened to: another key, or another encryption. */
+    private fun refusal(probe: BabyMonitor.Probe): Int =
+        if (probe == BabyMonitor.Probe.OTHER_TLS) R.string.monitor_other_tls else R.string.monitor_other_key
+
+    /** Listens to the kiosk's room, from its menu, and shows the monitor. */
+    override fun openMonitor(p: Peer) {
+        val e = engine() ?: return
+        val listening = e.monitor.peer?.id == p.id
+        if (!listening && (p.babyMonitor == BabyMonitor.Probe.OTHER_KEY || p.babyMonitor == BabyMonitor.Probe.OTHER_TLS)) {
+            Ui.toast(this, refusal(p.babyMonitor))
+            return
+        }
+        if (!listening) e.monitor.start(p)
+        startActivity(Intent(this, MonitorActivity::class.java))
+    }
+
     private fun onMenuItem(item: MenuItem): Boolean {
         when (item.itemId) {
             R.id.action_history -> startActivity(Intent(this, HistoryActivity::class.java))
@@ -802,6 +870,7 @@ internal class MainActivity : AppCompatActivity(), CallPanel.Host, KioskDialogs.
         const val EXTRA_QUICK_PEER = "quickPeer"
         const val EXTRA_QUICK_VIDEO = "quickVideo"
         const val EXTRA_ANNOUNCE = "announce"
+        const val EXTRA_QUICK_MONITOR = "quickMonitor"
 
         /** How long an announcement from the widget waits for rooms still being found. */
         const val ANNOUNCE_GATHER_MS = 3000L

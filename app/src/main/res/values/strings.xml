@@ -376,4 +376,43 @@
     <string name="car_calling">Calling %1$s</string>
     <string name="car_no_microphone">Allow the microphone in the app on the phone first.</string>
     <string name="car_favorites">Favorites</string>
+
+    <!-- Baby monitor (docs/BabyMonitor.md) -->
+    <string name="tag_monitor">BABY MONITOR</string>
+    <string name="monitor_action">Baby monitor</string>
+    <string name="monitor_widget_label">Baby monitor in %1$s</string>
+    <string name="monitor_other_key">Baby monitor: this kiosk has another intercom key.</string>
+    <string name="monitor_other_tls">Baby monitor: this kiosk has another TLS setting.</string>
+    <string name="monitor_stopped">Baby monitor stopped</string>
+    <string name="monitor_alarm_lost">Baby monitor lost the connection to %s.</string>
+    <string name="monitor_alarm_stopped">The baby monitor on %s stopped.</string>
+    <string name="monitor_alarm_muted">The microphone of %s is muted.</string>
+    <string name="monitor_alarm_paused">The microphone of %s does not deliver sound.</string>
+    <string name="monitor_status_quiet">Quiet since %s</string>
+    <string name="monitor_status_sound">Sound in the room</string>
+    <string name="monitor_status_waiting">Not connected</string>
+    <string name="monitor_status_muted">Microphone muted</string>
+    <string name="monitor_status_paused">Microphone paused</string>
+    <string name="monitor_hint_quiet">The phone plays the room as soon as there is sound. Plug it in for the night.</string>
+    <string name="monitor_hint_sound">Playing the room.</string>
+    <string name="monitor_hint_always">Playing the room continuously.</string>
+    <string name="monitor_hint_waiting">Connecting again every few seconds.</string>
+    <string name="monitor_hint_call">An intercom call is on; the room plays again after it.</string>
+    <string name="monitor_always">Always play the room</string>
+    <string name="monitor_only_sound">Only on a sound</string>
+    <string name="monitor_widget_start">Start baby monitor</string>
+    <string name="monitor_widget_description">Listens to a kiosk\'s room and shows whether it is quiet.</string>
+    <string name="monitor_unavailable">There is no baby monitor on %s.</string>
+    <string name="monitor_silence">Stop the alarm</string>
+    <string name="monitor_stop">Stop baby monitor</string>
+    <string name="monitor_threshold">Sound level and threshold; drag to set the threshold</string>
+    <string name="notif_monitor_quiet">Baby monitor: %1$s · quiet since %2$s</string>
+    <string name="notif_monitor_sound">Baby monitor: %s · sound</string>
+    <string name="notif_monitor_waiting">Baby monitor: %s · not connected</string>
+    <string name="notif_monitor_alert">Sound in %s</string>
+    <string name="channel_monitor_alarm">Baby monitor alarm</string>
+    <string name="channel_monitor">Baby monitor</string>
+    <string name="channel_monitor_description">Shown while the baby monitor listens: the room\'s state and its level.</string>
+    <string name="channel_monitor_alert">Baby monitor sound</string>
+    <string name="history_monitor">Baby monitor · %s</string>
 </resources>

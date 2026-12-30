@@ -37,6 +37,7 @@ internal class Engine(
     val observer: Observer,
     suppliedAudio: AudioPipe? = null,
     suppliedVideo: VideoPipe? = null,
+    suppliedMonitorAudio: BabyMonitor.Audio? = null,
 ) : IntercomServer.Listener {
     fun interface Observer {
         fun changed()
@@ -186,6 +187,20 @@ internal class Engine(
                     }
                 },
             )
+
+    /** The baby monitor, beside the intercom (docs/BabyMonitor.md). */
+    val monitor =
+        BabyMonitor(
+            msg,
+            config,
+            timer,
+            wire,
+            history,
+            suppliedMonitorAudio ?: MonitorAudio(context),
+            { active() },
+            { changed() },
+            relay = { tls.relay },
+        )
 
     init {
         diagnostics.setVersion(appVersion)
@@ -434,6 +449,7 @@ internal class Engine(
      * [SETTLE_MS].
      */
     fun networkChanged() {
+        monitor.reconnectNow()
         networkChanged(System.currentTimeMillis())
     }
 
@@ -605,6 +621,18 @@ internal class Engine(
                 }
             }
         }
+        if (!busy) {
+            // The baby monitor's plugin is asked where the kiosk was reached: at home, where a
+            // kiosk without it refuses at once, or through the relay when the gateway heard it.
+            // A check that did not ask the kiosk's way, such as one directly for a kiosk on the
+            // relay, keeps what the plugin answered last.
+            when {
+                p.id.isEmpty() || p.status == Peer.Status.UNREACHABLE -> p.babyMonitor = BabyMonitor.Probe.NONE
+                p.viaRelay && relayed ->
+                    p.babyMonitor = if (p.monitorPort > 0) monitor.probe(p) else BabyMonitor.Probe.NONE
+                !p.viaRelay && direct -> p.babyMonitor = monitor.probe(p)
+            }
+        }
         if (sources) reconcile()
         if (busy) {
             try {
@@ -723,6 +751,16 @@ internal class Engine(
             this.kiosks.relayList(named)
         } else if (r == null) this.kiosks.relayList(emptyList())
         reconcile()
+        // The baby monitor's port, which the gateway heard the plugin announce.
+        val monitors = HashMap<String, Int>()
+        if (up) {
+            val kiosks = r!!.kiosks()
+            for (i in 0 until kiosks.length()) {
+                val k = kiosks.optJSONObject(i) ?: continue
+                if (k.optString("id").isNotEmpty()) monitors[k.optString("id")] = k.optInt("babymonitor")
+            }
+        }
+        for (p in peers.values) p.monitorPort = monitors[p.id] ?: 0
         if (list != relayListChecked) {
             relayListChecked = list
             if (up)
@@ -2143,6 +2181,7 @@ internal class Engine(
         relay = null
         r?.stop()
         tls.relay = null
+        monitor.stop()
         finish(msg.get(R.string.msg_intercom_off), true)
         discovery?.stop()
         plain?.stop()

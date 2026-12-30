@@ -376,4 +376,43 @@
     <string name="car_calling">Rufe %1$s an</string>
     <string name="car_no_microphone">Erlaube zuerst das Mikrofon in der App auf dem Telefon.</string>
     <string name="car_favorites">Favoriten</string>
+
+    <!-- Babyphone (docs/BabyMonitor.md) -->
+    <string name="tag_monitor">BABYPHONE</string>
+    <string name="monitor_action">Babyphone</string>
+    <string name="monitor_widget_label">Babyphone in %1$s</string>
+    <string name="monitor_other_key">Babyphone: Kiosk hat anderen Intercom-Schlüssel.</string>
+    <string name="monitor_other_tls">Babyphone: Kiosk hat andere TLS-Einstellung.</string>
+    <string name="monitor_stopped">Babyphone beendet</string>
+    <string name="monitor_alarm_lost">Das Babyphone hat die Verbindung zu %s verloren.</string>
+    <string name="monitor_alarm_stopped">Das Babyphone auf %s wurde beendet.</string>
+    <string name="monitor_alarm_muted">Das Mikrofon von %s ist stummgeschaltet.</string>
+    <string name="monitor_alarm_paused">Das Mikrofon von %s liefert keinen Ton.</string>
+    <string name="monitor_status_quiet">Ruhig seit %s</string>
+    <string name="monitor_status_sound">Geräusche im Zimmer</string>
+    <string name="monitor_status_waiting">Nicht verbunden</string>
+    <string name="monitor_status_muted">Mikrofon stummgeschaltet</string>
+    <string name="monitor_status_paused">Mikrofon pausiert</string>
+    <string name="monitor_hint_quiet">Das Handy spielt das Zimmer ab, sobald etwas zu hören ist. Schließ es über Nacht ans Ladegerät an.</string>
+    <string name="monitor_hint_sound">Das Zimmer wird abgespielt.</string>
+    <string name="monitor_hint_always">Das Zimmer wird durchgehend abgespielt.</string>
+    <string name="monitor_hint_waiting">Neue Verbindung alle paar Sekunden.</string>
+    <string name="monitor_hint_call">Ein Intercom-Gespräch läuft; danach wird das Zimmer wieder abgespielt.</string>
+    <string name="monitor_always">Zimmer immer abspielen</string>
+    <string name="monitor_only_sound">Nur bei Geräusch</string>
+    <string name="monitor_widget_start">Babyphone starten</string>
+    <string name="monitor_widget_description">Hört ein Kinderzimmer ab und zeigt, ob es dort ruhig ist.</string>
+    <string name="monitor_unavailable">Auf %s läuft kein Babyphone.</string>
+    <string name="monitor_silence">Alarm beenden</string>
+    <string name="monitor_stop">Babyphone beenden</string>
+    <string name="monitor_threshold">Lautstärke und Schwelle; ziehen, um die Schwelle zu setzen</string>
+    <string name="notif_monitor_quiet">Babyphone: %1$s · ruhig seit %2$s</string>
+    <string name="notif_monitor_sound">Babyphone: %s · Geräusche</string>
+    <string name="notif_monitor_waiting">Babyphone: %s · nicht verbunden</string>
+    <string name="notif_monitor_alert">Geräusche in %s</string>
+    <string name="channel_monitor_alarm">Babyphone-Alarm</string>
+    <string name="channel_monitor">Babyphone</string>
+    <string name="channel_monitor_description">Zeigt an, solange das Babyphone zuhört: Zustand und Pegel des Zimmers.</string>
+    <string name="channel_monitor_alert">Babyphone-Geräusche</string>
+    <string name="history_monitor">Babyphone · %s</string>
 </resources>
