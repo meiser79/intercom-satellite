@@ -639,15 +639,6 @@ internal class Engine(
     private fun ask(p: Peer, at: Endpoint): Answer {
         val probe = Peer(at.host, at.port, at.tls).also { it.viaRelay = at.relay }
         try {
-            if (at.tls && !checkPin(probe, true)) {
-                if (p.id.isNotEmpty() && at != p.path() && p.ready) return Answer.NO
-                p.use(at)
-                p.candidatePin = probe.candidatePin
-                p.candidatePort = probe.candidatePort
-                p.status = Peer.Status.CONFIRM_CERT
-                p.ready = false
-                return Answer.YES
-            }
             val j = get(probe, true, "/api/intercom/identity")
             val id = j.getString("id")
             if (id == config.id()) return Answer.SELF
@@ -674,9 +665,7 @@ internal class Engine(
                 p.status = Peer.Status.KEY_MISMATCH
             else if (p.tls != config.tls()) p.status = Peer.Status.TLS_MISMATCH
             else if (j.optBoolean("dnd")) p.status = Peer.Status.DND
-            else if (p.tls && !checkPin(p, false)) {
-                // Waits for the certificate to be confirmed.
-            } else {
+            else {
                 p.status = Peer.Status.READY
                 ready = true
                 // Widgets show the kiosk's name and, if it does video, a video button.
@@ -746,25 +735,6 @@ internal class Engine(
                 return k.optString("address")
         }
         return from.optString("address")
-    }
-
-    private fun checkPin(p: Peer, admin: Boolean): Boolean {
-        val current = tls.inspect(p, admin)
-        if (current != tls.saved(p, admin)) {
-            p.candidatePin = current
-            p.candidatePort = if (admin) p.adminPort else p.port
-            p.status = Peer.Status.CONFIRM_CERT
-            return false
-        }
-        p.candidatePin = ""
-        return true
-    }
-
-    fun trust(p: Peer) {
-        config.prefs.edit { putString("pin:" + p.host + ":" + p.candidatePort, p.candidatePin) }
-        p.candidatePin = ""
-        p.checked = 0
-        checks.execute { probe(p) }
     }
 
     private fun get(p: Peer, admin: Boolean, path: String): JSONObject {
@@ -1290,14 +1260,6 @@ internal class Engine(
         } else {
             state = CallState.RINGING
             arm(id, 45000, msg.get(R.string.msg_call_missed))
-            if (caller.tls)
-                io.execute {
-                    try {
-                        checkPin(caller, false)
-                    } catch (ignored: Exception) {
-                    }
-                    changed()
-                }
         }
         changed()
         return Wire.obj(
@@ -1321,11 +1283,6 @@ internal class Engine(
     fun answer(withCamera: Boolean) {
         if (state != CallState.RINGING) return
         val p = peer!!
-        if (p.tls && tls.saved(p, false).isEmpty()) {
-            detail = msg.get(R.string.err_confirm_cert_first)
-            changed()
-            return
-        }
         val id = callId
         try {
             audio.start(true)

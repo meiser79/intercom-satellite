@@ -66,7 +66,7 @@ The kiosks in the screenshots are simulated, and the pictures are drawings.
 - Settings move to a new phone with Android's backup: names, room icons, favorites, room groups and quiet hours. The shared key is entered again.
 - Settings export to a file and import from one, shared key included, for a second phone or a fresh install.
 - English and German.
-- Optional TLS with confirmed certificate fingerprints; the intercom key is kept in Android Keystore.
+- Optional TLS, like the kiosks among themselves; the intercom key is kept in Android Keystore.
 
 ## Setup
 

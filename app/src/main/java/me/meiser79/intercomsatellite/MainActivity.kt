@@ -395,11 +395,9 @@ internal class MainActivity : AppCompatActivity(), CallPanel.Host, KioskDialogs.
                 .append(p.video)
                 .append(p.host)
                 .append(p.viaRelay)
-                .append(p.candidatePin)
                 .append(config.alias(p.id))
                 .append(config.favorite(p.id))
         }
-        e.peer?.let { f.append(it.candidatePin) }
         return f.toString()
     }
 
@@ -574,19 +572,14 @@ internal class MainActivity : AppCompatActivity(), CallPanel.Host, KioskDialogs.
         val info = row.findViewById<MaterialButton>(R.id.kiosk_info)
         call.isVisible = p.ready
         call.contentDescription = getString(R.string.kiosk_call_description, config.display(p))
-        val videoReady = p.ready && p.candidatePin.isEmpty() && p.video && e.cameraReady()
+        val videoReady = p.ready && p.video && e.cameraReady()
         video.isVisible = videoReady
         video.contentDescription =
             getString(R.string.kiosk_video_call_description, config.display(p))
         video.setOnClickListener { callPeer(e, p, true) }
         info.isVisible = !p.ready
-        info.setText(if (p.candidatePin.isEmpty()) R.string.kiosk_info else R.string.kiosk_verify)
-        call.setOnClickListener {
-            if (p.candidatePin.isNotEmpty()) dialogs.trust(p) else callPeer(e, p)
-        }
-        info.setOnClickListener {
-            if (p.candidatePin.isNotEmpty()) dialogs.trust(p) else dialogs.explain(p)
-        }
+        call.setOnClickListener { callPeer(e, p) }
+        info.setOnClickListener { dialogs.explain(p) }
         row.findViewById<View>(R.id.kiosk_more).setOnClickListener { dialogs.roomOptions(e, p) }
         return row
     }
@@ -664,9 +657,6 @@ internal class MainActivity : AppCompatActivity(), CallPanel.Host, KioskDialogs.
         }
     }
 
-    override fun trust(peer: Peer) {
-        dialogs.trust(peer)
-    }
 
     override fun startAnnouncement(members: Set<String>?, title: String) {
         permissions.requireMicrophone {
@@ -721,7 +711,7 @@ internal class MainActivity : AppCompatActivity(), CallPanel.Host, KioskDialogs.
         if (p != null) {
             quickPeer = ""
             // A kiosk without video, or a phone without a camera, gets a voice call.
-            callPeer(e, p, quickVideo && p.video && p.candidatePin.isEmpty() && e.cameraReady())
+            callPeer(e, p, quickVideo && p.video && e.cameraReady())
             return
         }
         val known = findKnownPeer(quickPeer)

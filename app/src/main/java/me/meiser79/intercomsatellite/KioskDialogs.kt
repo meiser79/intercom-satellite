@@ -246,25 +246,6 @@ internal class KioskDialogs(
         dialog.show()
     }
 
-    fun trust(p: Peer?) {
-        val e = host.engine()
-        if (e == null || p == null) return
-        MaterialAlertDialogBuilder(activity)
-            .setTitle(R.string.trust_title)
-            .setMessage(
-                activity.getString(
-                    R.string.trust_message,
-                    p.name,
-                    p.host,
-                    p.candidatePort,
-                    p.candidatePin,
-                )
-            )
-            .setNegativeButton(R.string.cancel, null)
-            .setPositiveButton(R.string.trust_confirm) { _, _ -> e.trust(p) }
-            .show()
-    }
-
     fun explain(p: Peer) {
         val hint =
             when (p.status) {

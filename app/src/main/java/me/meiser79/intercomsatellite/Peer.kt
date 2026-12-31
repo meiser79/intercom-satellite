@@ -16,16 +16,13 @@ class Peer(
         DND(R.string.peer_dnd),
         KEY_MISMATCH(R.string.peer_key_mismatch),
         TLS_MISMATCH(R.string.peer_tls_mismatch),
-        CONFIRM_CERT(R.string.peer_confirm_cert),
     }
 
     var id = ""
     var name = ""
     var version = ""
-    var candidatePin = ""
     var status = Status.CHECKING
     var adminPort = port
-    var candidatePort = 2324
     var adminTls = tls
     var ready = false
     var manual = false

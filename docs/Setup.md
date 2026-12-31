@@ -88,7 +88,7 @@ During an incoming call, the app is shown above the lock screen. At all other ti
 
 ## Security
 
-TLS must be set the same way on the phone and the kiosk. With TLS, confirm each kiosk's certificate by its SHA-256 fingerprint. The app never falls back to an unencrypted connection.
+TLS must be set the same way on the phone and the kiosk. Kiosk certificates are self-signed; like the kiosks among themselves, the app takes them without a confirmation, so TLS keeps calls from being overheard and the intercom key decides who may call. The app never falls back to an unencrypted connection.
 
 Calls away from home go through your own Home Assistant, signed in with your token; the gateway takes only phones with the intercom key and lets them reach only the kiosks.
 

@@ -39,7 +39,6 @@ internal class CallPanel(
         /** Turns the camera on (after asking for it) or off. */
         fun toggleCamera()
 
-        fun trust(peer: Peer)
     }
 
     private val tag: TextView = root.findViewById(R.id.call_tag)
@@ -50,7 +49,6 @@ internal class CallPanel(
     private val error: TextView = root.findViewById(R.id.call_error)
     private val hint: TextView = root.findViewById(R.id.call_hint)
     private val meter: LevelMeter = root.findViewById(R.id.level_meter)
-    private val trust: MaterialButton = root.findViewById(R.id.btn_trust)
     private val accept: MaterialButton = root.findViewById(R.id.btn_accept)
     private val acceptVideo: MaterialButton = root.findViewById(R.id.btn_accept_video)
     private val camera: MaterialButton = root.findViewById(R.id.btn_camera)
@@ -93,11 +91,6 @@ internal class CallPanel(
         fullscreen.setOnClickListener { full.enter() }
         video.setOnClickListener { full.enter() }
         setUpVideoViews()
-        trust.setOnClickListener {
-            val e = host.engine()
-            val peer = e?.peer
-            if (peer != null) host.trust(peer)
-        }
         val finish = View.OnClickListener {
             host.engine()?.finish(root.context.getString(finishReason), true)
         }
@@ -226,8 +219,6 @@ internal class CallPanel(
         val showError = e.detail.isNotEmpty() && !live
         error.visibility = if (showError) View.VISIBLE else View.GONE
         error.text = e.detail
-        trust.visibility =
-            if (peer != null && peer.candidatePin.isNotEmpty()) View.VISIBLE else View.GONE
 
         accept.visibility = if (ringing) View.VISIBLE else View.GONE
         val cameraUsable = e.peerVideo && !e.broadcast && e.cameraReady()

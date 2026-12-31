@@ -3,15 +3,12 @@ package me.meiser79.intercomsatellite
 import android.annotation.SuppressLint
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
-import androidx.core.content.edit
 import java.io.IOException
 import java.math.BigInteger
-import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.Socket
 import java.security.KeyPairGenerator
 import java.security.KeyStore
-import java.security.MessageDigest
 import java.security.Principal
 import java.security.PrivateKey
 import java.security.SecureRandom
@@ -23,7 +20,6 @@ import javax.net.SocketFactory
 import javax.net.ssl.KeyManager
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLServerSocketFactory
-import javax.net.ssl.SSLSocket
 import javax.net.ssl.TrustManager
 import javax.net.ssl.X509ExtendedKeyManager
 import javax.net.ssl.X509TrustManager
@@ -41,23 +37,12 @@ internal class Tls(private val config: Config) {
         return r
     }
 
-    fun saved(p: Peer, admin: Boolean): String =
-        config.prefs.getString("pin:" + p.host + ":" + (if (admin) p.adminPort else p.port), "")
-            ?: ""
-
-    fun trust(p: Peer) {
-        config.prefs.edit {
-            putString("pin:" + p.host + ":" + p.port, p.candidatePin)
-            if (p.adminTls && p.adminPort == p.port)
-                putString("pin:" + p.host + ":" + p.adminPort, p.candidatePin)
-        }
-    }
-
     /**
-     * Kiosk certificates are self-signed, so no authority vouches for them: the trust manager takes
-     * exactly the certificate whose SHA-256 fingerprint was confirmed, as SSH does, and nothing else.
+     * Kiosk certificates are self-signed, so no authority vouches for them. As kiosks do among
+     * themselves, any certificate is taken: TLS keeps the call from being overheard, and the
+     * intercom key's token decides who may call.
      */
-    @SuppressLint("CustomX509TrustManager")
+    @SuppressLint("CustomX509TrustManager", "TrustAllX509TrustManager")
     fun client(p: Peer, admin: Boolean): OkHttpClient {
         val b =
             OkHttpClient.Builder()
@@ -71,7 +56,6 @@ internal class Tls(private val config: Config) {
         // No proxy of the Wi-Fi's: the sockets go into the tunnel, not to a proxy's address.
         if (relay != null) b.socketFactory(relay).dns(RelayClient.NAMES).proxy(Proxy.NO_PROXY)
         if (if (admin) p.adminTls else p.tls) {
-            val expected = saved(p, admin)
             val tm =
                 object : X509TrustManager {
                     override fun getAcceptedIssuers(): Array<X509Certificate> = arrayOf()
@@ -80,58 +64,13 @@ internal class Tls(private val config: Config) {
                         throw CertificateException("client")
                     }
 
-                    override fun checkServerTrusted(c: Array<X509Certificate>, a: String) {
-                        val trusted =
-                            try {
-                                c.isNotEmpty() && expected.isNotEmpty() && expected == pin(c[0])
-                            } catch (e: Exception) {
-                                false
-                            }
-                        if (!trusted) throw CertificateException("Certificate needs confirmation")
-                    }
+                    override fun checkServerTrusted(c: Array<X509Certificate>, a: String) {}
                 }
             val ssl = SSLContext.getInstance("TLS")
             ssl.init(null, arrayOf<TrustManager>(tm), SecureRandom())
-            b.sslSocketFactory(ssl.socketFactory, tm).hostnameVerifier { hostname, _ ->
-                hostname == p.host
-            }
+            b.sslSocketFactory(ssl.socketFactory, tm).hostnameVerifier { _, _ -> true }
         }
         return b.build()
-    }
-
-    // This unauthenticated handshake collects a certificate only, to show its fingerprint for
-    // confirmation; it never sends a key, token or audio.
-    @SuppressLint("CustomX509TrustManager", "TrustAllX509TrustManager")
-    fun inspect(p: Peer, admin: Boolean): String {
-        var chain: Array<X509Certificate>? = null
-        val tm =
-            object : X509TrustManager {
-                override fun getAcceptedIssuers(): Array<X509Certificate> = arrayOf()
-
-                override fun checkClientTrusted(c: Array<X509Certificate>, a: String) {
-                    throw CertificateException("client certificates unsupported")
-                }
-
-                override fun checkServerTrusted(c: Array<X509Certificate>, a: String) {
-                    chain = c
-                }
-            }
-        val ssl = SSLContext.getInstance("TLS")
-        ssl.init(null, arrayOf<TrustManager>(tm), SecureRandom())
-        val relay = relayFor(p)
-        val port = if (admin) p.adminPort else p.port
-        (relay?.createSocket() ?: Socket()).use { raw ->
-            raw.connect(
-                if (relay == null) InetSocketAddress(p.host, port)
-                else InetSocketAddress.createUnresolved(p.host, port),
-                if (relay == null) 4000 else 12000,
-            )
-            raw.soTimeout = 4000
-            (ssl.socketFactory.createSocket(raw, p.host, port, true) as SSLSocket).use { s ->
-                s.startHandshake()
-                return pin(chain!![0])
-            }
-        }
     }
 
     fun server(): SSLServerSocketFactory {
@@ -199,10 +138,5 @@ internal class Tls(private val config: Config) {
         val ssl = SSLContext.getInstance("TLS")
         ssl.init(arrayOf<KeyManager>(km), null, SecureRandom())
         return ssl.serverSocketFactory
-    }
-
-    companion object {
-        fun pin(cert: X509Certificate): String =
-            Wire.hex(MessageDigest.getInstance("SHA-256").digest(cert.encoded))
     }
 }

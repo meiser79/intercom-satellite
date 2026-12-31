@@ -40,7 +40,6 @@
     <string name="start_announcement">Start announcement</string>
     <string name="kiosk_call">Call</string>
     <string name="kiosk_info">Info</string>
-    <string name="kiosk_verify">Verify</string>
     <string name="kiosk_options">Kiosk options</string>
     <string name="favorite_add">Mark as favorite</string>
     <string name="favorite_remove">Remove from favorites</string>
@@ -80,9 +79,6 @@
     </plurals>
     <string name="announce_title_all">All kiosks</string>
     <string name="announce_title_selected">Selected kiosks</string>
-    <string name="trust_title">Verify kiosk certificate</string>
-    <string name="trust_message">%1$s\n%2$s:%3$d\n\nSHA-256:\n%4$s\n\nCompare this fingerprint with the kiosk’s certificate. After you confirm, only this certificate is accepted.</string>
-    <string name="trust_confirm">Trust</string>
     <string name="explain_key">Copy the intercom key from Kiosk Satellite into this app’s settings.</string>
     <string name="explain_tls">Turn TLS on or off the same way on both devices.</string>
     <string name="explain_default">Check the network, Remote Administration and Intercom on the kiosk. Both devices must be able to reach each other on the network.</string>
@@ -97,7 +93,6 @@
     <string name="status_connected">Connected</string>
     <string name="timer_zero">00:00</string>
     <string name="level_meter">Voice level</string>
-    <string name="trust_certificate">Confirm the kiosk’s certificate</string>
     <string name="mic_unavailable_hint">You can listen. The microphone could not be started.</string>
     <string name="hint_handsfree_on">Hands-free is on</string>
     <string name="hint_muted">Your microphone is muted</string>
@@ -247,7 +242,6 @@
     <string name="peer_dnd">Do not disturb</string>
     <string name="peer_key_mismatch">Different intercom key</string>
     <string name="peer_tls_mismatch">TLS setting differs</string>
-    <string name="peer_confirm_cert">Confirm certificate</string>
     <string name="unknown_kiosk">Unknown kiosk</string>
     <string name="err_discovery_failed">Device discovery is unavailable. Add the kiosk manually.</string>
     <string name="error_address_invalid">Please enter only an IP address or hostname with an optional port.</string>
@@ -262,7 +256,6 @@
     <string name="err_announcement_not_connected">Announcement not connected</string>
     <string name="err_playback_unavailable">Audio playback unavailable</string>
     <string name="msg_call_missed">Missed call</string>
-    <string name="err_confirm_cert_first">Please confirm the certificate first</string>
     <string name="err_audio_connection_failed">Audio connection failed</string>
     <string name="err_accept_failed">The call could not be accepted</string>
     <string name="err_caller_unreachable">Caller unreachable</string>

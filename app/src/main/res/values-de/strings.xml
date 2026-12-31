@@ -40,7 +40,6 @@
     <string name="start_announcement">Durchsage starten</string>
     <string name="kiosk_call">Anrufen</string>
     <string name="kiosk_info">Info</string>
-    <string name="kiosk_verify">Prüfen</string>
     <string name="kiosk_options">Kiosk-Optionen</string>
     <string name="favorite_add">Als Favorit markieren</string>
     <string name="favorite_remove">Aus Favoriten entfernen</string>
@@ -80,9 +79,6 @@
     </plurals>
     <string name="announce_title_all">Alle Kiosks</string>
     <string name="announce_title_selected">Ausgewählte Kiosks</string>
-    <string name="trust_title">Kiosk-Zertifikat prüfen</string>
-    <string name="trust_message">%1$s\n%2$s:%3$d\n\nSHA-256:\n%4$s\n\nVergleiche diesen Fingerabdruck mit dem Zertifikat des Kiosks. Nach Bestätigung wird nur dieses Zertifikat akzeptiert.</string>
-    <string name="trust_confirm">Vertrauen</string>
     <string name="explain_key">Kopiere den Intercom-Schlüssel aus Kiosk Satellite in die Einstellungen dieser App.</string>
     <string name="explain_tls">Aktiviere oder deaktiviere TLS auf beiden Geräten gleich.</string>
     <string name="explain_default">Prüfe Netzwerk, Remote Administration und Intercom auf dem Kiosk. Beide Geräte müssen einander im Netzwerk erreichen können.</string>
@@ -97,7 +93,6 @@
     <string name="status_connected">Verbunden</string>
     <string name="timer_zero">00:00</string>
     <string name="level_meter">Sprachpegel</string>
-    <string name="trust_certificate">Zertifikat des Kiosks bestätigen</string>
     <string name="mic_unavailable_hint">Du kannst zuhören. Das Mikrofon konnte nicht gestartet werden.</string>
     <string name="hint_handsfree_on">Freisprechen ist aktiv</string>
     <string name="hint_muted">Dein Mikrofon ist stumm</string>
@@ -247,7 +242,6 @@
     <string name="peer_dnd">Nicht stören</string>
     <string name="peer_key_mismatch">Anderer Intercom-Schlüssel</string>
     <string name="peer_tls_mismatch">TLS-Einstellung unterschiedlich</string>
-    <string name="peer_confirm_cert">Zertifikat bestätigen</string>
     <string name="unknown_kiosk">Unbekannter Kiosk</string>
     <string name="err_discovery_failed">Gerätesuche nicht verfügbar. Kiosk manuell hinzufügen.</string>
     <string name="error_address_invalid">Bitte nur IP-Adresse oder Hostname mit optionalem Port eingeben.</string>
@@ -262,7 +256,6 @@
     <string name="err_announcement_not_connected">Durchsage nicht verbunden</string>
     <string name="err_playback_unavailable">Audiowiedergabe nicht verfügbar</string>
     <string name="msg_call_missed">Anruf verpasst</string>
-    <string name="err_confirm_cert_first">Bitte zuerst das Zertifikat bestätigen</string>
     <string name="err_audio_connection_failed">Audioverbindung fehlgeschlagen</string>
     <string name="err_accept_failed">Anruf konnte nicht angenommen werden</string>
     <string name="err_caller_unreachable">Anrufer nicht erreichbar</string>
