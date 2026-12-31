@@ -124,7 +124,7 @@ class RelayClientTest {
                 server.url("/").toString(),
                 haToken,
                 "phone-1",
-                "Pixel",
+                "Phone",
                 "test",
                 false,
                 appServer.localPort,
@@ -170,7 +170,7 @@ class RelayClientTest {
         assertEquals("ingress_session=$SESSION", cookie)
         val h = hello.get(5, TimeUnit.SECONDS)
         assertEquals("phone-1", h.getString("id"))
-        assertEquals("Pixel", h.getString("name"))
+        assertEquals("Phone", h.getString("name"))
         assertFalse(h.getBoolean("tls"))
         assertEquals(2331, c.port())
         assertEquals(1, c.kiosks().length())

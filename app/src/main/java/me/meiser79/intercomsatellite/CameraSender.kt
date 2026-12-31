@@ -354,7 +354,7 @@ internal class CameraSender(
         format.setInteger(MediaFormat.KEY_FRAME_RATE, quality[2])
         format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
         format.setInteger(MediaFormat.KEY_PRIORITY, 0)
-        // Baseline decodes everywhere, the Echo Shows' decoders included.
+        // Baseline decodes everywhere, the kiosks' decoders included.
         if (baseline)
             format.setInteger(
                 MediaFormat.KEY_PROFILE,

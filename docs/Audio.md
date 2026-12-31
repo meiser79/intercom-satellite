@@ -52,7 +52,7 @@ The app's microphone state and Telecom's mute state follow each other:
 - **Microphone closed in the app**, by letting go of the talk button or turning hands-free off: the app sets the phone's microphone mute, which is how Telecom mutes calls itself, so Telecom passes it on to the watch, the car or the headset. With push-to-talk they show the call muted whenever the button is not held.
 - Telecom reports a change only, plus the unmuted state at the start; the app takes every report that differs from what it knows. A report within 1.5 seconds of the app's own change counts as Telecom's echo of it, so quick push-to-talk does not mute itself.
 - The phone's microphone is never left muted after a call.
-- A Galaxy Watch4 was seen muting its own microphone without telling Telecom; such a mute stays on the watch.
+- A smartwatch was seen muting its own microphone without telling Telecom; such a mute stays on the watch.
 
 ## Outside this logic
 

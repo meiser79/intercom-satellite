@@ -121,8 +121,8 @@ class KioskListTest {
 
     @Test
     fun thePhoneItselfIsNeverListed() {
-        list.found("ks-phone", Sighting("phone", "Pixel", home), 0)
-        list.relayList(listOf(Sighting("phone", "Pixel", home)))
+        list.found("ks-phone", Sighting("phone", "Phone", home), 0)
+        list.relayList(listOf(Sighting("phone", "Phone", home)))
         val added = Endpoint("10.0.0.8", 2324, false)
         list.addManual(added)
         list.answered(added, "phone")
