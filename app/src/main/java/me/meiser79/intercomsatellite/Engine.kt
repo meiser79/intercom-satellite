@@ -591,6 +591,11 @@ internal class Engine(
                         break
                     }
                     Answer.NO -> {
+                        // The kiosk may be announced elsewhere now under the same name, such as by
+                        // the gateway once it left home or by itself back home: Android does not
+                        // report a name again, so it is resolved again at once, not with the
+                        // minute's round.
+                        if (!at.relay) for (service in kiosks.servicesAt(at)) discovery?.again(service)
                         if (!at.relay) sources = kiosks.direct(at, false, now, STALE_MS) or sources
                         if (at == path) {
                             p.status = Peer.Status.UNREACHABLE

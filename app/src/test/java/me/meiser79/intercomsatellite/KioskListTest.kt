@@ -50,6 +50,16 @@ class KioskListTest {
     }
 
     @Test
+    fun theServicesAtAnAddressAreTheOnesResolvedThere() {
+        list.found("ks-kitchen", atHome, 0)
+        list.found("ks-hall", Sighting("hall", "Hall", Endpoint("10.0.0.6", 2324, false)), 0)
+        assertEquals(listOf("ks-kitchen"), list.servicesAt(home))
+        // Resolved again elsewhere, as by the gateway once the kiosk left home.
+        list.found("ks-kitchen", Sighting("kitchen", "Kitchen", Endpoint("10.0.0.2", 2330, false)), 1)
+        assertTrue(list.servicesAt(home).isEmpty())
+    }
+
+    @Test
     fun aKioskSilentOnTheNetworkLeavesWithoutAnotherSource() {
         list.found("ks-kitchen", atHome, 0)
         reconcile()

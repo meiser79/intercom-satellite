@@ -79,6 +79,10 @@ internal class KioskList(private val own: () -> String) {
         return changed
     }
 
+    /** The mDNS services last resolved to [at]. */
+    @Synchronized
+    fun servicesAt(at: Endpoint): List<String> = network.filterValues { it.at.key() == at.key() }.keys.toList()
+
     /** The id an address added by hand answered with, so its entry joins the kiosk's. */
     @Synchronized
     fun answered(at: Endpoint, id: String): Boolean {

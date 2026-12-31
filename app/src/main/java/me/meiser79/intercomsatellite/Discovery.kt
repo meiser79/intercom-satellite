@@ -110,6 +110,16 @@ internal class Discovery(c: Context, private val engine: Engine) {
             if (queue.none { it.serviceName == i.serviceName }) enqueue(i)
     }
 
+    /**
+     * Resolves one known service again now, such as a kiosk that came back at another address:
+     * Android does not report it anew when the gateway or the kiosk itself announces it again.
+     */
+    @Synchronized
+    fun again(service: String) {
+        val i = known[service] ?: return
+        if (queue.none { it.serviceName == service }) enqueue(i)
+    }
+
     @Synchronized
     fun enqueue(i: NsdServiceInfo) {
         if (stopped || queue.size > 64) return
