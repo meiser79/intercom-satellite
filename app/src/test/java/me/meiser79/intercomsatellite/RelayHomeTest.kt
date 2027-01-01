@@ -233,4 +233,29 @@ class RelayHomeTest {
         verify(r, timeout(Engine.SETTLE_MS + 2_000)).setPaused(true)
         verify(r, never()).reconnect()
     }
+
+    private fun ready(host: String, home: String?): Peer =
+        Peer(host, 2324, false).apply {
+            this.ready = true
+            relayed = home?.let { Endpoint(it, 2324, false, relay = true) }
+        }
+
+    @Test
+    fun aKioskAtItsHomeAddressMeansHome() {
+        assertTrue(Engine.atHome(listOf(ready("10.0.0.5", "10.0.0.5"))))
+    }
+
+    @Test
+    fun aKioskThatCameAlongToAnotherNetworkDoesNotMeanHome() {
+        // Both on a friend's Wi-Fi: the gateway names the kiosk's address at home.
+        assertFalse(Engine.atHome(listOf(ready("192.168.1.20", "10.0.0.5"))))
+        // Nor does one the gateway does not know.
+        assertFalse(Engine.atHome(listOf(ready("192.168.1.21", null), ready("10.0.0.6", "10.0.0.6").apply { this.ready = false })))
+    }
+
+    @Test
+    fun beforeTheGatewayNamesItsKiosksNoneMeansHome() {
+        // Started on a friend's Wi-Fi with a kiosk that came along: the relay connects first.
+        assertFalse(Engine.atHome(listOf(ready("192.168.1.20", null))))
+    }
 }

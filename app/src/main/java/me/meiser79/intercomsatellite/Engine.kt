@@ -458,7 +458,7 @@ internal class Engine(
                         // new network already. Back home, with a kiosk that answers directly, the
                         // relay pauses in place of a new tunnel that would go down at once.
                         else if (!r.upSince(at)) {
-                            if (peers.values.any { !it.viaRelay && it.ready }) updateRelayMode()
+                            if (atHome(peers.values)) updateRelayMode()
                             else r.reconnect()
                         }
                     },
@@ -692,7 +692,7 @@ internal class Engine(
      */
     fun updateRelayMode() {
         val r = relay ?: return
-        val home = peers.values.any { !it.viaRelay && it.ready }
+        val home = atHome(peers.values)
         if (home && active() && r.state() != RelayClient.State.PAUSED) {
             heldPause = true
             return
@@ -2171,6 +2171,15 @@ internal class Engine(
         )
 
     companion object {
+        /**
+         * Whether the phone is home: a kiosk answers directly where the gateway says it is at home.
+         * Elsewhere on a network, such as a kiosk that came along to a friend's Wi-Fi, it answers at
+         * another address, and the relay stays for the kiosks at home. Until the gateway named its
+         * kiosks, the relay connects to learn them: a kiosk that answers proves nothing yet.
+         */
+        fun atHome(peers: Collection<Peer>): Boolean =
+            peers.any { !it.viaRelay && it.ready && it.relayed?.host == it.host }
+
         /** A found device that hasn't answered for this long is dropped; mDNS brings it back. */
         const val STALE_MS = 120000L
 
